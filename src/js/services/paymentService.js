@@ -139,6 +139,29 @@ export async function checkPaymentStatus(paymentId) {
 }
 
 /**
+ * Cancela uma cobrança PIX ainda pendente no Mercado Pago via Cloudflare Worker
+ */
+export async function cancelPixPayment(paymentId) {
+  const strPid = String(paymentId || '').trim();
+  if (!/^\d+$/.test(strPid)) {
+    return { success: false, skipped: true };
+  }
+
+  try {
+    const response = await fetch(getEndpoint('/cancel-pix'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paymentId: strPid })
+    });
+    const data = await response.json().catch(() => ({}));
+    return { success: response.ok && !!data.success, ...data };
+  } catch (err) {
+    console.warn('⚠️ Erro ao cancelar PIX pendente no gateway:', err.message);
+    return { success: false, error: err.message };
+  }
+}
+
+/**
  * Cria uma preferência do Mercado Pago Checkout Pro via Cloudflare Worker
  */
 export async function createCheckoutProPreference(orderData) {

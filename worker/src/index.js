@@ -278,7 +278,40 @@ export default {
       }
     }
 
-    // 4. Webhook de Notificação em Tempo Real do Mercado Pago
+    // 4. Cancelar cobrança PIX pendente no Mercado Pago (evita pagamento após cancelamento)
+    if (request.method === 'POST' && url.pathname === '/cancel-pix') {
+      try {
+        const body = await request.json().catch(() => ({}));
+        const paymentId = String(body.paymentId || '').trim();
+
+        if (!/^\d+$/.test(paymentId)) {
+          return jsonResponse({ success: false, error: 'paymentId inválido.' }, 400, corsHeaders);
+        }
+
+        const mpRes = await fetch(`https://api.mercadopago.com/v1/payments/${paymentId}`, {
+          method: 'PUT',
+          headers: {
+            'Authorization': `Bearer ${mpToken}`,
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            'User-Agent': 'EstiloBazar/1.0'
+          },
+          body: JSON.stringify({ status: 'cancelled' })
+        });
+
+        const data = await mpRes.json().catch(() => ({}));
+        return jsonResponse({
+          success: mpRes.ok,
+          paymentId,
+          status: data.status || (mpRes.ok ? 'cancelled' : 'unknown'),
+          error: mpRes.ok ? null : (data.message || 'Não foi possível cancelar a cobrança no Mercado Pago.')
+        }, mpRes.ok ? 200 : mpRes.status, corsHeaders);
+      } catch (err) {
+        return jsonResponse({ success: false, error: err.message }, 500, corsHeaders);
+      }
+    }
+
+    // 5. Webhook de Notificação em Tempo Real do Mercado Pago
     if (request.method === 'POST' && url.pathname === '/payment-webhook') {
       try {
         const body = await request.json().catch(() => ({}));

@@ -354,9 +354,9 @@ function renderAdminOrderRows(orders) {
             </a>
           </div>
         `}
-        ${(ord.status || '').includes('Solicitada') || (ord.status || '').includes('Reembolso') ? `
-          <button class="btn btn-outline btn-admin-approve-refund" data-id="${ord.id}" style="padding: 0.25rem 0.6rem; font-size: 0.78rem; color: #D97706; border-color: #FCD34D;">
-            ✅ Aprovar Troca/Estorno
+        ${((ord.status || '').includes('Solicitado') || (ord.status || '').includes('Solicitada')) ? `
+          <button class="btn btn-outline btn-admin-approve-refund" data-id="${ord.id}" data-status="${(ord.status || '').replace(/"/g, '&quot;')}" style="padding: 0.25rem 0.6rem; font-size: 0.78rem; color: #D97706; border-color: #FCD34D;">
+            ✅ Aprovar Cancelamento / Estorno
           </button>
         ` : ''}
       </td>
@@ -389,12 +389,24 @@ function renderAdminOrderRows(orders) {
   tbody.querySelectorAll('.btn-admin-approve-refund').forEach(btn => {
     btn.addEventListener('click', async () => {
       const orderId = btn.getAttribute('data-id');
-      if (confirm(`Aprovar formalmente o estorno/devolução do Pedido #${orderId}?`)) {
+      const currentStatus = btn.getAttribute('data-status') || '';
+      const isCredit = currentStatus.includes('Crédito');
+      const isReturn = currentStatus.includes('Devolução');
+
+      const actionLabel = isCredit
+        ? 'liberar o Crédito (+10% Bônus)'
+        : (isReturn ? 'aprovar a Devolução e concluir o Estorno' : 'aprovar o Cancelamento e concluir o Estorno');
+
+      if (confirm(`Confirma ${actionLabel} para o Pedido #${orderId}?\n\nLembre-se de efetuar o estorno no app do Mercado Pago antes de confirmar (caso seja reembolso PIX/Cartão).`)) {
+        const finalStatus = isCredit
+          ? 'Cancelado — Convertido em Crédito (+10% Bônus)'
+          : (isReturn ? 'Devolução Aprovada & Estorno Concluído' : 'Cancelado & Estorno Concluído');
+
         await updateOrderInFirestore(orderId, {
-          status: 'Devolução Aprovada & Estorno Concluído',
-          statusColor: '#10B981'
+          status: finalStatus,
+          statusColor: isCredit ? '#10B981' : '#EF4444'
         });
-        alert(`✅ Devolução do Pedido #${orderId} aprovada e concluída com sucesso!`);
+        alert(`✅ Pedido #${orderId} atualizado para "${finalStatus}" no Firestore!`);
         loadAdminOrders();
       }
     });

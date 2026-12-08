@@ -1,6 +1,6 @@
 import { openOrdersModal } from './ordersModal.js';
 import { getCart, getFavorites, addToCart } from '../utils/storage.js';
-import { checkPaymentStatus } from '../services/paymentService.js';
+import { checkPaymentStatus, cancelPixPayment } from '../services/paymentService.js';
 import {
   getCachedCustomer,
   setCachedCustomer,
@@ -55,22 +55,26 @@ function getAllCustomerOrders() {
   const localOrders = JSON.parse(localStorage.getItem('estilobazar_orders') || '[]');
   const formattedLocal = localOrders.map(ord => {
     const statusLower = (ord.status || '').toLowerCase();
-    const isCancelled = statusLower.includes('cancelado');
-    const isApproved = statusLower.includes('aprovado') || (ord.step && ord.step >= 2);
-    const isPending = !isApproved && !isCancelled && (statusLower.includes('pendente') || statusLower.includes('aguardando'));
+    const isCancelRequested = statusLower.includes('solicitado') || statusLower.includes('solicitada');
+    const isCancelled = !isCancelRequested && (statusLower.includes('cancelado') || statusLower.includes('estorno concluído') || statusLower.includes('convertido em crédito'));
+    const isApproved = !isCancelled && !isCancelRequested && (statusLower.includes('aprovado') || (ord.step && ord.step >= 2));
+    const isPending = !isApproved && !isCancelled && !isCancelRequested && (statusLower.includes('pendente') || statusLower.includes('aguardando'));
     
-    let statusColor = '#D97706';
-    if (isCancelled) statusColor = '#EF4444';
+    let statusColor = ord.statusColor || '#D97706';
+    if (isCancelRequested) statusColor = '#D97706';
+    else if (isCancelled) statusColor = '#EF4444';
     else if (isApproved) statusColor = '#10B981';
     else if (isPending) statusColor = '#F59E0B';
 
     return {
       id: ord.id,
+      paymentId: ord.paymentId || null,
       date: ord.date || new Date().toLocaleDateString('pt-BR'),
       status: ord.status || (isApproved ? 'Pagamento Aprovado' : 'Aguardando Pagamento PIX'),
       statusColor: statusColor,
       isPending: isPending,
       isCancelled: isCancelled,
+      isCancelRequested: isCancelRequested,
       step: ord.step || (isApproved ? 2 : 1),
       total: ord.total || 0,
       paymentMethod: ord.paymentMethod === 'pix' ? 'PIX (5% OFF Aplicado)' : (ord.paymentMethod || 'Cartão de Crédito'),
@@ -311,18 +315,18 @@ function renderTabContent(customer) {
                 <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
                   <span style="font-size: 1.1rem; font-weight: 700; margin-right: 0.5rem;">Total: R$ ${order.total.toFixed(2).replace('.', ',')}</span>
                   
-                  ${!order.isCancelled ? `
+                  ${!order.isCancelled && !order.isCancelRequested ? `
                     ${(order.step >= 3 || order.trackingCode) ? `
                       <button class="btn btn-outline btn-return-order-action" data-id="${order.id}" style="font-size: 0.78rem; padding: 0.35rem 0.75rem; color: #D97706; border-color: #FCD34D;">
                         🔄 Solicitar Devolução (CDC 7 dias)
                       </button>
                     ` : order.isPending ? `
                       <button class="btn btn-outline btn-cancel-unpaid-action" data-id="${order.id}" style="font-size: 0.78rem; padding: 0.35rem 0.75rem; color: #6B7280; border-color: #D1D5DB;">
-                        ❌ Cancelar PIX Pendente
+                        ❌ Cancelar Pedido Pendente
                       </button>
                     ` : `
                       <button class="btn btn-outline btn-cancel-order-action" data-id="${order.id}" style="font-size: 0.78rem; padding: 0.35rem 0.75rem; color: #DC2626; border-color: #FCA5A5;">
-                        ❌ Cancelar Compra
+                        ❌ Solicitar Cancelamento
                       </button>
                     `}
                   ` : ''}
@@ -607,40 +611,47 @@ export function setupCustomerAccountListeners(onAuthSuccess) {
     });
   });
 
-  // Ação de Cancelar PIX Pendente (NÃO concede saldo/crédito pois o valor não foi recebido)
+  // Ação de Cancelar PIX Pendente (Anula cobrança no Mercado Pago + grava no Firestore, sem saldo/reembolso)
   document.querySelectorAll('.btn-cancel-unpaid-action').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const orderId = btn.getAttribute('data-id');
       if (confirm(`Deseja cancelar a reserva do Pedido #${orderId}?\n\nComo o PIX ainda não foi pago, a cobrança será anulada e a peça liberada para a loja. Nenhum valor de saldo ou reembolso será emitido.`)) {
+        btn.disabled = true;
+        btn.textContent = '⏳ Cancelando...';
+
         try {
           const orders = JSON.parse(localStorage.getItem('estilobazar_orders') || '[]');
-          const idx = orders.findIndex(o => String(o.id) === String(orderId));
-          if (idx !== -1) {
-            orders[idx].status = 'Cancelado por Falta de Pagamento';
-            orders[idx].statusColor = '#9CA3AF';
-            localStorage.setItem('estilobazar_orders', JSON.stringify(orders));
+          const target = orders.find(o => String(o.id) === String(orderId));
+          if (target && target.paymentId) {
+            await cancelPixPayment(target.paymentId);
           }
         } catch (e) { console.error(e); }
-        alert(`✅ Pedido #${orderId} cancelado com sucesso. A peça foi liberada para o acervo.`);
+
+        await updateOrderInFirestore(orderId, {
+          status: 'Cancelado pelo Cliente',
+          statusColor: '#9CA3AF'
+        });
+
+        alert(`✅ Pedido #${orderId} cancelado com sucesso! A cobrança PIX pendente foi anulada.`);
         refreshView();
       }
     });
   });
 
-  // Ação de Solicitar Devolução de Pedido Enviado / Entregue (Logística Reversa CDC 7 dias)
+  // Ação de Solicitar Devolução de Pedido Enviado / Entregue (Logística Reversa CDC 7 dias -> Firestore)
   document.querySelectorAll('.btn-return-order-action').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const orderId = btn.getAttribute('data-id');
-      alert(`📦 Solicitação de Devolução Registrada! (Pedido #${orderId})\n\nDe acordo com o Art. 49 do CDC, geramos uma autorização de postagem gratuita dos Correios (Logística Reversa).\n\nCódigo de Postagem Grátis: 849204918\n\nAssim que o pacote for entregue de volta na central EstiloBazar e passar pelo controle de qualidade, o estorno/crédito será liberado na sua conta.`);
-      try {
-        const orders = JSON.parse(localStorage.getItem('estilobazar_orders') || '[]');
-        const idx = orders.findIndex(o => String(o.id) === String(orderId));
-        if (idx !== -1) {
-          orders[idx].status = 'Devolução Solicitada (Postagem Grátis Gerada)';
-          orders[idx].statusColor = '#D97706';
-          localStorage.setItem('estilobazar_orders', JSON.stringify(orders));
-        }
-      } catch (e) { console.error(e); }
+      if (!confirm(`Deseja abrir uma solicitação de devolução (Art. 49 CDC - 7 dias) para o Pedido #${orderId}?`)) return;
+      btn.disabled = true;
+      btn.textContent = '⏳ Registrando...';
+
+      await updateOrderInFirestore(orderId, {
+        status: 'Devolução Solicitada (CDC 7 dias — Aguardando Loja)',
+        statusColor: '#D97706'
+      });
+
+      alert(`📦 Solicitação de Devolução Registrada! (Pedido #${orderId})\n\nNossa equipe recebeu seu pedido de devolução (Art. 49 do CDC). Assim que a peça retornar e passar pela conferência no painel da loja, o estorno será liberado.`);
       refreshView();
     });
   });
@@ -803,49 +814,37 @@ function openCancelRetentionModal(orderId, orderTotal, refreshCallback) {
   const closeBtn = modal.querySelector('#cancel-modal-close-btn');
   if (closeBtn) closeBtn.addEventListener('click', () => modal.remove());
 
-  // Ação 1: Bônus de Crédito (+10%)
+  // Ação 1: Solicitar Conversão em Crédito (+10% Bônus) — Aguardando Aprovação do Admin no Firestore
   const bonusBtn = modal.querySelector('#btn-accept-bonus-credit');
   if (bonusBtn) {
-    bonusBtn.addEventListener('click', () => {
-      try {
-        const orders = JSON.parse(localStorage.getItem('estilobazar_orders') || '[]');
-        const targetIndex = orders.findIndex(o => String(o.id) === String(orderId));
-        if (targetIndex !== -1) {
-          orders[targetIndex].status = 'Convertido em Crédito (+10% Bônus)';
-          orders[targetIndex].statusColor = '#10B981';
-          localStorage.setItem('estilobazar_orders', JSON.stringify(orders));
-        }
+    bonusBtn.addEventListener('click', async () => {
+      bonusBtn.disabled = true;
+      bonusBtn.textContent = '⏳ Registrando solicitação...';
 
-        // Adiciona o saldo na carteira da cliente
-        const currentWallet = Number(localStorage.getItem('estilobazar_wallet_balance') || '0');
-        localStorage.setItem('estilobazar_wallet_balance', (currentWallet + creditTotal).toString());
-      } catch (e) {
-        console.error(e);
-      }
+      await updateOrderInFirestore(orderId, {
+        status: 'Cancelamento Solicitado — Crédito (+10% Bônus)',
+        statusColor: '#D97706'
+      });
 
-      alert(`🎉 Sucesso! R$ ${creditTotal.toFixed(2).replace('.', ',')} foram adicionados ao seu saldo da conta EstiloBazar! Você já pode usar no próximo garimpo.`);
+      alert(`📩 Solicitação registrada para o Pedido #${orderId}!\n\nNossa equipe vai conferir o pedido e liberar R$ ${creditTotal.toFixed(2).replace('.', ',')} em crédito na sua conta EstiloBazar assim que aprovar no painel.`);
       modal.remove();
       if (refreshCallback) refreshCallback();
     });
   }
 
-  // Ação 2: Reembolso Integral
+  // Ação 2: Solicitar Reembolso Integral (Art. 49 CDC) — Aguardando Aprovação do Admin no Firestore
   const refundBtn = modal.querySelector('#btn-confirm-full-refund');
   if (refundBtn) {
-    refundBtn.addEventListener('click', () => {
-      try {
-        const orders = JSON.parse(localStorage.getItem('estilobazar_orders') || '[]');
-        const targetIndex = orders.findIndex(o => String(o.id) === String(orderId));
-        if (targetIndex !== -1) {
-          orders[targetIndex].status = 'Cancelado & Reembolsado (Art. 49)';
-          orders[targetIndex].statusColor = '#EF4444';
-          localStorage.setItem('estilobazar_orders', JSON.stringify(orders));
-        }
-      } catch (e) {
-        console.error(e);
-      }
+    refundBtn.addEventListener('click', async () => {
+      refundBtn.disabled = true;
+      refundBtn.textContent = '⏳ Registrando solicitação...';
 
-      alert(`✅ Reembolso de R$ ${orderTotal.toFixed(2).replace('.', ',')} solicitado com sucesso! O estorno foi enviado para o seu PIX/Cartão conforme Art. 49 do CDC.`);
+      await updateOrderInFirestore(orderId, {
+        status: 'Cancelamento Solicitado — Reembolso Integral (Art. 49)',
+        statusColor: '#D97706'
+      });
+
+      alert(`📩 Solicitação de reembolso registrada para o Pedido #${orderId}!\n\nNossa equipe foi notificada no painel da loja e processará o estorno de R$ ${orderTotal.toFixed(2).replace('.', ',')} na mesma forma de pagamento (PIX/Cartão) conforme o Art. 49 do CDC.`);
       modal.remove();
       if (refreshCallback) refreshCallback();
     });
