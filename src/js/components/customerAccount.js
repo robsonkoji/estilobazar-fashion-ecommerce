@@ -1,5 +1,6 @@
 import { openOrdersModal } from './ordersModal.js';
 import { getCart, getFavorites, addToCart } from '../utils/storage.js';
+import { checkPaymentStatus } from '../services/paymentService.js';
 
 let activeAccountTab = 'pedidos'; // 'pedidos' | 'consignacao' | 'favoritos' | 'dados'
 let isAuthModeLogin = true;
@@ -598,21 +599,39 @@ export function setupCustomerAccountListeners(onAuthSuccess) {
     });
   });
 
-  // Ação de Confirmar PIX em Tempo Real (Cliente)
+  // Ação de Verificar PIX em Tempo Real no Gateway (Cliente)
   document.querySelectorAll('.btn-confirm-pix-action').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const orderId = btn.getAttribute('data-id');
+      const originalText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '⏳ Verificando no banco...';
+
       try {
         const orders = JSON.parse(localStorage.getItem('estilobazar_orders') || '[]');
         const idx = orders.findIndex(o => String(o.id) === String(orderId));
-        if (idx !== -1) {
-          orders[idx].status = 'Pagamento Aprovado';
-          orders[idx].step = 2; // Em Separação
-          localStorage.setItem('estilobazar_orders', JSON.stringify(orders));
+        const paymentId = idx !== -1 ? orders[idx].paymentId : null;
+
+        const statusRes = await checkPaymentStatus(paymentId);
+        if (statusRes && (statusRes.status === 'approved' || statusRes.status === 'paid')) {
+          if (idx !== -1) {
+            orders[idx].status = 'Pagamento Aprovado';
+            orders[idx].step = 2; // Em Separação
+            localStorage.setItem('estilobazar_orders', JSON.stringify(orders));
+          }
+          alert(`✅ Pagamento do Pedido #${orderId} confirmado pelo banco com sucesso!\n\nO status foi atualizado para "Pagamento Aprovado" e as peças entraram na fila de higienização e embalagem.`);
+          refreshView();
+          return;
         }
-      } catch (e) { console.error(e); }
-      alert(`✅ Pagamento do Pedido #${orderId} confirmado com sucesso!\n\nO status foi atualizado para "Pagamento Aprovado" e as peças entraram na fila de higienização e embalagem.`);
-      refreshView();
+
+        alert('⏳ Pagamento ainda não identificado pelo banco. Se você acabou de transferir, aguarde alguns instantes e clique novamente.');
+      } catch (e) {
+        console.error(e);
+        alert('⚠️ Não foi possível consultar o status do pagamento agora. Tente novamente em instantes.');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = originalText;
+      }
     });
   });
 

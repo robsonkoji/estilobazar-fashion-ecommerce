@@ -1,7 +1,7 @@
 // Serverless Handler para Criar Pagamentos PIX via Mercado Pago API
 // Evita bloqueios de CORS do navegador chamando a API do Mercado Pago no lado do servidor
 
-const MP_ACCESS_TOKEN = 'APP_USR-5130911010309026-091322-696ee03a1c20a8384a17a11bedabe3c2-3689326646';
+const MP_ACCESS_TOKEN = process.env.MP_ACCESS_TOKEN || '';
 
 export default async function handler(req, res) {
   // Configura CORS para permitir chamadas do frontend

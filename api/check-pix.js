@@ -1,7 +1,7 @@
 // Serverless Handler para Consultar Status de Pagamento PIX no Mercado Pago
 // Evita bloqueios de CORS do navegador realizando a consulta server-to-server
 
-const MP_ACCESS_TOKEN = 'APP_USR-5130911010309026-091322-696ee03a1c20a8384a17a11bedabe3c2-3689326646';
+const MP_ACCESS_TOKEN = process.env.MP_ACCESS_TOKEN || '';
 
 export default async function handler(req, res) {
   // Configura CORS

@@ -39,11 +39,18 @@ export async function loginAdmin(email, password) {
 
 export async function logoutAdmin() {
   try {
+    sessionStorage.removeItem('estilobazar_admin_session');
+    sessionStorage.removeItem('estilobazar_preview_mode');
     await signOut(auth);
     currentUser = null;
+    window.dispatchEvent(new CustomEvent('admin-auth-changed', { detail: null }));
     return { success: true };
   } catch (error) {
     console.error('Erro no logout admin:', error);
+    sessionStorage.removeItem('estilobazar_admin_session');
+    sessionStorage.removeItem('estilobazar_preview_mode');
+    currentUser = null;
+    window.dispatchEvent(new CustomEvent('admin-auth-changed', { detail: null }));
     return { success: false, error: error.message };
   }
 }

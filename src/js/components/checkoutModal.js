@@ -589,6 +589,12 @@ export function openCheckoutModal() {
 
         if (paymentMethod === 'pix') {
           pixData = await createPixPayment(orderData);
+          if (!pixData || !pixData.success) {
+            showToast(`⚠️ ${(pixData && pixData.error) || 'Não foi possível gerar o PIX. Tente novamente.'}`);
+            finishBtn.disabled = false;
+            finishBtn.textContent = '🔒 Finalizar Pedido Seguro';
+            return;
+          }
           paymentResult = {
             success: true,
             status: 'pending'
@@ -623,6 +629,7 @@ export function openCheckoutModal() {
         // Save order to localStorage
         const orderObj = {
           id: orderId,
+          paymentId: pixData ? pixData.paymentId : (paymentResult ? paymentResult.paymentId : null),
           date: new Date().toLocaleDateString('pt-BR'),
           total: finalTotal,
           items: [...cart],
@@ -719,12 +726,12 @@ export function openCheckoutModal() {
             checkPixBtn.disabled = true;
             checkPixBtn.textContent = '⏳ Consultando banco...';
 
-            const statusRes = await checkPaymentStatus(pId, { userConfirmed: true });
+            const statusRes = await checkPaymentStatus(pId);
             if (statusRes && (statusRes.status === 'approved' || statusRes.status === 'paid')) {
               markOrderAsApproved(oId);
-              showToast('✅ Pagamento PIX confirmado com sucesso! Pedido em separação. 📦');
+              showToast('✅ Pagamento PIX confirmado pelo banco com sucesso! Pedido em separação. 📦');
             } else {
-              showToast('⏳ Pagamento ainda não identificado. Assim que concluir o PIX no app do banco, clique novamente!');
+              showToast('⏳ Pagamento ainda não identificado pelo banco. Aguarde alguns instantes após pagar no app e tente novamente!');
               checkPixBtn.disabled = false;
               checkPixBtn.textContent = '🔄 Já Paguei! Verificar Confirmação de Pagamento';
             }

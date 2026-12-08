@@ -1,0 +1,6 @@
+name = "estilobazar-payments"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+ALLOWED_ORIGINS = "https://estilobazar.com.br,https://www.estilobazar.com.br,https://estilobazar-prd.web.app,https://estilobazar-prd.firebaseapp.com,http://localhost:5173,http://127.0.0.1:5173"

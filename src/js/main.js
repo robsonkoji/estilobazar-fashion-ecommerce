@@ -279,7 +279,11 @@ function initApp() {
   });
 
   window.addEventListener('admin-auth-changed', () => {
-    if (window.location.hash === '#admin') {
+    if (window.location.hash.replace('#', '').trim() === 'admin') {
+      if (!isPreviewActive()) {
+        const previewBanner = document.getElementById('preview-mode-banner');
+        if (previewBanner) previewBanner.remove();
+      }
       const mainView = document.getElementById('main-content-view');
       if (mainView) {
         mainView.innerHTML = renderPageView('admin');
