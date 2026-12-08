@@ -1,13 +1,226 @@
 rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: products
+// Document ID: {productId}
+// Note: Existing catalog collection. Keeps existing open read/write rules
+//       for storefront catalog and admin panel compatibility.
+//
+// Collection: leads_vip
+// Document ID: {leadId}
+// Note: Existing VIP lead capture collection. Keeps existing open read/write
+//       rules for visitor VIP signup compatibility.
+//
+// Collection: customers
+// Document ID: {userId} (matches Firebase Auth UID)
+// Fields:
+//   - uid: string (required, immutable, must equal request.auth.uid, 1..128 chars)
+//   - name: string (required, 0..120 chars)
+//   - email: string (required, valid email format, <= 254 chars)
+//   - phone: string (optional, 0..30 chars)
+//   - cpf: string (optional, 0..20 chars)
+//   - cep: string (optional, 0..15 chars)
+//   - address: string (optional, 0..200 chars)
+//   - number: string (optional, 0..30 chars)
+//   - bairro: string (optional, 0..100 chars)
+//   - city: string (optional, 0..100 chars)
+//   - uf: string (optional, 0..2 chars)
+//   - role: string (required, immutable, must equal 'customer')
+//   - createdAt: string (required, immutable, ISO 8601 date string, <= 40 chars)
+//   - updatedAt: string (required, ISO 8601 date string, <= 40 chars)
+//
+// Collection: orders
+// Document ID: {orderId} (e.g., 'EB-1234')
+// Fields:
+//   - id: string (required, immutable, 1..50 chars)
+//   - customerUid: string (required, immutable, must equal request.auth.uid on create, 1..128 chars)
+//   - customerEmail: string (required, empty or valid email format, <= 254 chars)
+//   - customerName: string (required, 0..120 chars)
+//   - customerPhone: string (required, 0..30 chars)
+//   - date: string (optional, 0..30 chars)
+//   - total: number (required, immutable, 0..1000000)
+//   - items: list (required, immutable, 1..50 items)
+//   - paymentMethod: string (required, immutable, 1..60 chars)
+//   - paymentId: string | number | null (optional, string <= 100 chars)
+//   - status: string (required, 1..120 chars)
+//   - statusColor: string (optional, 0..30 chars)
+//   - step: int (required, 0..5)
+//   - trackingCode: string | null (optional, string <= 50 chars; admin-only update)
+//   - createdAt: string (required, immutable, ISO 8601 date string, <= 40 chars)
+//   - updatedAt: string (optional, ISO 8601 date string, <= 40 chars)
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Prototype admin check: supports Firebase Auth custom claim `admin == true`,
+    // and preserves compatibility with existing admin accounts that do not have
+    // a `customers/{uid}` document with role == 'customer'.
+    // NOTE: Before production, restrict this exclusively to custom claims
+    // (`request.auth.token.admin == true`) or a server-managed `admins/{uid}` collection.
+    function isAdmin() {
+      return isAuthenticated() && (
+        ('admin' in request.auth.token && request.auth.token.admin == true) ||
+        !exists(/databases/$(database)/documents/customers/$(request.auth.uid)) ||
+        get(/databases/$(database)/documents/customers/$(request.auth.uid)).data.get('role', '') != 'customer'
+      );
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.size() <= 40 &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*Z?$");
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update)
+    // ===============================================================
+
+    function isValidCustomer(data) {
+      return hasOnlyAllowedFields([
+          'uid', 'name', 'email', 'phone', 'cpf', 'cep',
+          'address', 'number', 'bairro', 'city', 'uf',
+          'role', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['uid', 'name', 'email', 'role', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == request.auth.uid && data.uid.size() > 0 && data.uid.size() <= 128 &&
+        data.name is string && data.name.size() <= 120 &&
+        isValidEmail(data.email) &&
+        isValidOptionalString(data, 'phone', 30) &&
+        isValidOptionalString(data, 'cpf', 20) &&
+        isValidOptionalString(data, 'cep', 15) &&
+        isValidOptionalString(data, 'address', 200) &&
+        isValidOptionalString(data, 'number', 30) &&
+        isValidOptionalString(data, 'bairro', 100) &&
+        isValidOptionalString(data, 'city', 100) &&
+        isValidOptionalString(data, 'uf', 2) &&
+        data.role == 'customer' &&
+        isValidDateString(data.createdAt) &&
+        isValidDateString(data.updatedAt);
+    }
+
+    function isValidOrder(data) {
+      return hasOnlyAllowedFields([
+          'id', 'customerUid', 'customerEmail', 'customerName', 'customerPhone',
+          'date', 'total', 'items', 'paymentMethod', 'paymentId',
+          'status', 'statusColor', 'step', 'trackingCode',
+          'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'id', 'customerUid', 'customerEmail', 'customerName', 'customerPhone',
+          'total', 'items', 'paymentMethod', 'status', 'step', 'createdAt'
+        ]) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 50 &&
+        data.customerUid is string && data.customerUid.size() > 0 && data.customerUid.size() <= 128 &&
+        data.customerEmail is string && data.customerEmail.size() <= 254 &&
+        (data.customerEmail == '' || isValidEmail(data.customerEmail)) &&
+        data.customerName is string && data.customerName.size() <= 120 &&
+        data.customerPhone is string && data.customerPhone.size() <= 30 &&
+        isValidOptionalString(data, 'date', 30) &&
+        data.total is number && data.total >= 0 && data.total <= 1000000 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 50 &&
+        data.paymentMethod is string && data.paymentMethod.size() > 0 && data.paymentMethod.size() <= 60 &&
+        (!('paymentId' in data) || data.paymentId == null || data.paymentId is number || (data.paymentId is string && data.paymentId.size() <= 100)) &&
+        data.status is string && data.status.size() > 0 && data.status.size() <= 120 &&
+        isValidOptionalString(data, 'statusColor', 30) &&
+        data.step is int && data.step >= 0 && data.step <= 5 &&
+        (!('trackingCode' in data) || data.trackingCode == null || (data.trackingCode is string && data.trackingCode.size() <= 50)) &&
+        isValidDateString(data.createdAt) &&
+        (!('updatedAt' in data) || isValidDateString(data.updatedAt));
+    }
+
+    // ===============================================================
+    // Existing Collections (Preserved for compatibility)
+    // ===============================================================
+
     // Coleção de Produtos: Leitura e escrita permitidas para gestão completa do catálogo
     match /products/{productId} {
       allow read, write: if true;
     }
+
     // Coleção de Leads VIP: Leitura e escrita permitidas para inscrição de visitantes
     match /leads_vip/{leadId} {
       allow read, write: if true;
+    }
+
+    // ===============================================================
+    // New Collections
+    // ===============================================================
+
+    // Coleção de Clientes (PII protegido: acesso estrito ao próprio titular)
+    match /customers/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidCustomer(request.resource.data);
+      allow update: if isOwner(userId) &&
+        isValidCustomer(request.resource.data) &&
+        areImmutableFieldsUnchanged(['uid', 'role', 'createdAt']);
+      allow delete: if false;
+    }
+
+    // Coleção de Pedidos (Cliente acessa/cria os próprios pedidos; Admin gerencia todos)
+    match /orders/{orderId} {
+      allow read: if isAuthenticated() &&
+        (resource.data.customerUid == request.auth.uid || isAdmin());
+
+      allow create: if isAuthenticated() &&
+        isValidOrder(request.resource.data) &&
+        request.resource.data.customerUid == request.auth.uid;
+
+      allow update: if isAuthenticated() &&
+        isValidOrder(request.resource.data) &&
+        areImmutableFieldsUnchanged(['id', 'customerUid', 'createdAt', 'items', 'total', 'paymentMethod']) &&
+        (
+          (resource.data.customerUid == request.auth.uid &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'statusColor', 'step', 'updatedAt'])) ||
+          (isAdmin() &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['trackingCode', 'step', 'status', 'statusColor', 'updatedAt']))
+        );
+
+      allow delete: if false;
+    }
+
+    // Default deny for all other collections
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

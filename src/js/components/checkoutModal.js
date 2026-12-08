@@ -1,6 +1,14 @@
 import { getCart, clearCart, showToast } from '../utils/storage.js';
 import { createPixPayment, processCreditCardPayment, checkPaymentStatus, createCheckoutProPreference } from '../services/paymentService.js';
 import { calculateSmartShipping, fetchAddressByCep } from '../services/shippingService.js';
+import {
+  getCachedCustomer,
+  registerCustomerAccount,
+  loginCustomerAccount,
+  updateCustomerProfile,
+  saveOrderToFirestore,
+  updateOrderInFirestore
+} from '../services/customerService.js';
 
 export function openCheckoutModal() {
   const cart = getCart();
@@ -27,47 +35,107 @@ export function openCheckoutModal() {
 
   let currentStep = 1;
   let paymentMethod = 'pix'; // 'pix' (Sem Login) | 'card' | 'mp_pro'
+  let loggedCustomer = getCachedCustomer();
+  let showInlineLogin = false;
+
+  let checkoutFormData = {
+    name: loggedCustomer?.name || '',
+    cpf: loggedCustomer?.cpf || '',
+    email: loggedCustomer?.email || '',
+    phone: loggedCustomer?.phone || '',
+    cep: loggedCustomer?.cep || '',
+    address: loggedCustomer?.address || '',
+    number: loggedCustomer?.number || '',
+    bairro: loggedCustomer?.bairro || '',
+    city: loggedCustomer?.city || '',
+    uf: loggedCustomer?.uf || ''
+  };
+
+  function escAttr(val) {
+    return String(val || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  }
 
   function renderStep1() {
     return `
       <div class="checkout-step-content">
-        <h3 class="checkout-step-title">1. Dados de Entrega &amp; Endereço</h3>
+        <h3 class="checkout-step-title">1. Dados de Entrega &amp; Conta para Rastreio</h3>
+
+        ${loggedCustomer ? `
+          <div style="background: #F0F8F1; border: 1px solid #8EC490; border-radius: var(--radius-sm); padding: 0.65rem 0.9rem; margin-bottom: 1rem; font-size: 0.84rem; color: #166534; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+            <span>✓ Logado como <strong>${escAttr(loggedCustomer.name || loggedCustomer.email)}</strong> — seu pedido será vinculado automaticamente à sua conta.</span>
+          </div>
+        ` : `
+          <div style="background: #FFFBEB; border: 1px solid #F59E0B; border-radius: var(--radius-sm); padding: 0.7rem 0.9rem; margin-bottom: 1rem; font-size: 0.83rem; color: #92400E;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+              <span>✨ <strong>Acompanhe seu pedido:</strong> preencha seus dados e defina uma senha abaixo para criar sua conta automaticamente.</span>
+              <button type="button" id="checkout-toggle-login-btn" class="btn btn-outline" style="font-size: 0.76rem; padding: 0.25rem 0.65rem; border-color: #D97706; color: #92400E;">
+                ${showInlineLogin ? '← Voltar para Criar Conta' : '🔑 Já tenho conta (Entrar)'}
+              </button>
+            </div>
+
+            ${showInlineLogin ? `
+              <div id="checkout-inline-login-box" style="margin-top: 0.8rem; padding-top: 0.8rem; border-top: 1px dashed #F59E0B; display: grid; grid-template-columns: 1fr 1fr auto; gap: 0.5rem; align-items: end;">
+                <div>
+                  <label class="form-label" style="font-size: 0.75rem;">E-mail da conta</label>
+                  <input type="email" class="form-input" id="checkout-login-email" placeholder="seu@email.com" value="${escAttr(checkoutFormData.email)}">
+                </div>
+                <div>
+                  <label class="form-label" style="font-size: 0.75rem;">Sua senha</label>
+                  <input type="password" class="form-input" id="checkout-login-password" placeholder="••••••">
+                </div>
+                <button type="button" id="checkout-inline-login-submit" class="btn btn-primary" style="padding: 0.6rem 0.9rem; font-size: 0.8rem;">
+                  Entrar
+                </button>
+                <div id="checkout-inline-login-error" style="grid-column: 1 / -1; color: #DC2626; font-size: 0.78rem; display: none;"></div>
+              </div>
+            ` : ''}
+          </div>
+        `}
         
         <form id="checkout-step1-form" class="checkout-form">
           <div class="form-row">
             <div class="form-group">
               <label class="form-label">Nome Completo *</label>
-              <input type="text" required class="form-input" id="cust-name" placeholder="Ex: Ana Silva">
+              <input type="text" required class="form-input" id="cust-name" placeholder="Ex: Ana Silva" value="${escAttr(checkoutFormData.name)}">
             </div>
             <div class="form-group">
               <label class="form-label">CPF *</label>
-              <input type="text" required class="form-input" id="cust-cpf" placeholder="000.000.000-00">
+              <input type="text" required class="form-input" id="cust-cpf" placeholder="000.000.000-00" value="${escAttr(checkoutFormData.cpf)}">
             </div>
           </div>
 
           <div class="form-row">
             <div class="form-group">
-              <label class="form-label">E-mail para Recibo *</label>
-              <input type="email" required class="form-input" id="cust-email" placeholder="ana@email.com">
+              <label class="form-label">E-mail para Recibo &amp; Conta *</label>
+              <input type="email" required class="form-input" id="cust-email" placeholder="ana@email.com" value="${escAttr(checkoutFormData.email)}" ${loggedCustomer ? 'readonly' : ''}>
             </div>
             <div class="form-group">
               <label class="form-label">WhatsApp / Celular *</label>
-              <input type="tel" required class="form-input" id="cust-phone" placeholder="(11) 99999-8888">
+              <input type="tel" required class="form-input" id="cust-phone" placeholder="(11) 99999-8888" value="${escAttr(checkoutFormData.phone)}">
             </div>
           </div>
+
+          ${!loggedCustomer ? `
+            <div class="form-row">
+              <div class="form-group" style="flex: 1;">
+                <label class="form-label">Crie uma Senha para sua Conta (mín. 6 caracteres) *</label>
+                <input type="password" required minlength="6" class="form-input" id="cust-password" placeholder="Defina uma senha para rastrear seus pedidos">
+              </div>
+            </div>
+          ` : ''}
 
           <div class="form-row">
             <div class="form-group" style="flex: 0 0 160px;">
               <label class="form-label">CEP * (Auto-preencher)</label>
-              <input type="text" required class="form-input" id="cust-cep" placeholder="00000-000">
+              <input type="text" required class="form-input" id="cust-cep" placeholder="00000-000" value="${escAttr(checkoutFormData.cep)}">
             </div>
             <div class="form-group">
               <label class="form-label">Endereço / Rua *</label>
-              <input type="text" required class="form-input" id="cust-address" placeholder="Rua, Avenida...">
+              <input type="text" required class="form-input" id="cust-address" placeholder="Rua, Avenida..." value="${escAttr(checkoutFormData.address)}">
             </div>
             <div class="form-group" style="flex: 0 0 90px;">
               <label class="form-label">Número *</label>
-              <input type="text" required class="form-input" id="cust-number" placeholder="123">
+              <input type="text" required class="form-input" id="cust-number" placeholder="123" value="${escAttr(checkoutFormData.number)}">
             </div>
           </div>
 
@@ -78,20 +146,22 @@ export function openCheckoutModal() {
           <div class="form-row">
             <div class="form-group">
               <label class="form-label">Bairro</label>
-              <input type="text" class="form-input" id="cust-bairro" placeholder="Jardim América">
+              <input type="text" class="form-input" id="cust-bairro" placeholder="Jardim América" value="${escAttr(checkoutFormData.bairro)}">
             </div>
             <div class="form-group">
               <label class="form-label">Cidade *</label>
-              <input type="text" required class="form-input" id="cust-city" placeholder="São Paulo">
+              <input type="text" required class="form-input" id="cust-city" placeholder="São Paulo" value="${escAttr(checkoutFormData.city)}">
             </div>
             <div class="form-group" style="flex: 0 0 80px;">
               <label class="form-label">UF *</label>
-              <input type="text" required class="form-input" id="cust-uf" placeholder="SP" maxlength="2">
+              <input type="text" required class="form-input" id="cust-uf" placeholder="SP" maxlength="2" value="${escAttr(checkoutFormData.uf)}">
             </div>
           </div>
 
+          <div id="checkout-step1-error" style="display: none; background: rgba(224, 82, 82, 0.1); border: 1px solid #E05252; color: #C62828; padding: 0.65rem; border-radius: var(--radius-sm); font-size: 0.83rem; margin-top: 0.8rem;"></div>
+
           <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: 1rem; padding: 0.9rem;">
-            Ir para Opções de Frete &amp; Pagamento →
+            ${loggedCustomer ? 'Ir para Opções de Frete &amp; Pagamento →' : '✨ Criar Conta &amp; Ir para Pagamento →'}
           </button>
         </form>
       </div>
@@ -400,14 +470,132 @@ export function openCheckoutModal() {
       });
     }
 
+    const toggleLoginBtn = modal.querySelector('#checkout-toggle-login-btn');
+    if (toggleLoginBtn) {
+      toggleLoginBtn.addEventListener('click', () => {
+        showInlineLogin = !showInlineLogin;
+        modal.innerHTML = renderModalContent();
+        attachStep1Listeners();
+        attachGeneralListeners();
+      });
+    }
+
+    const inlineLoginBtn = modal.querySelector('#checkout-inline-login-submit');
+    if (inlineLoginBtn) {
+      inlineLoginBtn.addEventListener('click', async () => {
+        const loginEmail = modal.querySelector('#checkout-login-email')?.value.trim() || '';
+        const loginPass = modal.querySelector('#checkout-login-password')?.value || '';
+        const loginErr = modal.querySelector('#checkout-inline-login-error');
+
+        if (!loginEmail || !loginPass) {
+          if (loginErr) {
+            loginErr.textContent = 'Preencha e-mail e senha para entrar.';
+            loginErr.style.display = 'block';
+          }
+          return;
+        }
+
+        inlineLoginBtn.disabled = true;
+        inlineLoginBtn.textContent = 'Entrando...';
+        if (loginErr) loginErr.style.display = 'none';
+
+        const res = await loginCustomerAccount(loginEmail, loginPass);
+        if (res.success) {
+          loggedCustomer = res.user;
+          showInlineLogin = false;
+          checkoutFormData = {
+            name: res.user.name || checkoutFormData.name,
+            cpf: res.user.cpf || checkoutFormData.cpf,
+            email: res.user.email || loginEmail,
+            phone: res.user.phone || checkoutFormData.phone,
+            cep: res.user.cep || checkoutFormData.cep,
+            address: res.user.address || checkoutFormData.address,
+            number: res.user.number || checkoutFormData.number,
+            bairro: res.user.bairro || checkoutFormData.bairro,
+            city: res.user.city || checkoutFormData.city,
+            uf: res.user.uf || checkoutFormData.uf
+          };
+          showToast(`✨ Bem-vinda de volta, ${res.user.name || 'Cliente'}! Dados preenchidos.`);
+          modal.innerHTML = renderModalContent();
+          attachStep1Listeners();
+          attachGeneralListeners();
+        } else {
+          if (loginErr) {
+            loginErr.textContent = res.error;
+            loginErr.style.display = 'block';
+          }
+          inlineLoginBtn.disabled = false;
+          inlineLoginBtn.textContent = 'Entrar';
+        }
+      });
+    }
+
     const form1 = modal.querySelector('#checkout-step1-form');
     if (form1) {
       form1.addEventListener('submit', async (e) => {
         e.preventDefault();
         const submitBtn = form1.querySelector('button[type="submit"]');
+        const step1Err = modal.querySelector('#checkout-step1-error');
+        if (step1Err) step1Err.style.display = 'none';
+
+        // Captura todos os dados preenchidos no Passo 1
+        checkoutFormData = {
+          name: modal.querySelector('#cust-name')?.value.trim() || '',
+          cpf: modal.querySelector('#cust-cpf')?.value.trim() || '',
+          email: modal.querySelector('#cust-email')?.value.trim() || '',
+          phone: modal.querySelector('#cust-phone')?.value.trim() || '',
+          cep: modal.querySelector('#cust-cep')?.value.trim() || '',
+          address: modal.querySelector('#cust-address')?.value.trim() || '',
+          number: modal.querySelector('#cust-number')?.value.trim() || '',
+          bairro: modal.querySelector('#cust-bairro')?.value.trim() || '',
+          city: modal.querySelector('#cust-city')?.value.trim() || '',
+          uf: (modal.querySelector('#cust-uf')?.value.trim() || '').toUpperCase()
+        };
+
         if (submitBtn) {
           submitBtn.disabled = true;
-          submitBtn.textContent = '⏳ Calculando melhor frete de Guarulhos...';
+          submitBtn.textContent = loggedCustomer
+            ? '⏳ Calculando melhor frete de Guarulhos...'
+            : '⏳ Criando sua conta e calculando frete...';
+        }
+
+        // Cria a conta automaticamente se o cliente ainda não estiver logado
+        if (!loggedCustomer) {
+          const password = modal.querySelector('#cust-password')?.value || '';
+          const regRes = await registerCustomerAccount({
+            ...checkoutFormData,
+            password
+          });
+
+          if (!regRes.success) {
+            if (step1Err) {
+              step1Err.textContent = regRes.error;
+              step1Err.style.display = 'block';
+            }
+            if (regRes.code === 'auth/email-already-in-use') {
+              showInlineLogin = true;
+              modal.innerHTML = renderModalContent();
+              attachStep1Listeners();
+              attachGeneralListeners();
+              const newErr = modal.querySelector('#checkout-step1-error');
+              if (newErr) {
+                newErr.textContent = regRes.error;
+                newErr.style.display = 'block';
+              }
+              return;
+            }
+            if (submitBtn) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = '✨ Criar Conta & Ir para Pagamento →';
+            }
+            return;
+          }
+
+          loggedCustomer = regRes.user;
+          showToast('🎉 Conta criada automaticamente! Você poderá acompanhar seu pedido em Minha Conta.');
+        } else {
+          // Atualiza os dados de entrega do cliente logado no Firestore
+          updateCustomerProfile(checkoutFormData).catch(() => {});
         }
 
         const cepVal = cepInput ? cepInput.value.replace(/\D/g, '') : '';
@@ -528,9 +716,11 @@ export function openCheckoutModal() {
         finishBtn.textContent = '⏳ Processando Pagamento Seguro...';
 
         const orderId = 'EB-' + Math.floor(1000 + Math.random() * 9000);
-        const customerName = modal.querySelector('#cust-name')?.value || 'Cliente';
-        const customerCpf = modal.querySelector('#cust-cpf')?.value || '12345678909';
-        const customerEmail = modal.querySelector('#cust-email')?.value || 'cliente@estilobazar.com.br';
+        const customerName = checkoutFormData.name || loggedCustomer?.name || 'Cliente';
+        const customerCpf = checkoutFormData.cpf || loggedCustomer?.cpf || '23851493036';
+        const customerEmail = checkoutFormData.email || loggedCustomer?.email || 'cliente@estilobazar.com.br';
+        const customerPhone = checkoutFormData.phone || loggedCustomer?.phone || '';
+        const shippingAddress = `${checkoutFormData.address || ''}, ${checkoutFormData.number || ''} - ${checkoutFormData.bairro || ''} - ${checkoutFormData.city || ''}/${checkoutFormData.uf || ''} (CEP: ${checkoutFormData.cep || ''})`.trim();
 
         const orderData = {
           orderId,
@@ -557,18 +747,17 @@ export function openCheckoutModal() {
               date: new Date().toLocaleDateString('pt-BR'),
               total: finalTotal,
               items: [...cart],
+              customerName,
+              customerEmail,
+              customerPhone,
+              customerCpf,
+              shippingAddress,
               paymentMethod: 'Mercado Pago Checkout Pro',
               status: 'Aguardando Pagamento no Mercado Pago',
               step: 1,
               trackingCode: null
             };
-            try {
-              const orders = JSON.parse(localStorage.getItem('estilobazar_orders') || '[]');
-              orders.unshift(orderObj);
-              localStorage.setItem('estilobazar_orders', JSON.stringify(orders));
-            } catch (e) {
-              console.error(e);
-            }
+            await saveOrderToFirestore(orderObj);
 
             clearCart();
             showToast('🚀 Redirecionando para o Checkout Oficial Seguro do Mercado Pago...');
@@ -626,26 +815,25 @@ export function openCheckoutModal() {
         const pixDiscount = paymentMethod === 'pix' ? subtotal * 0.05 : 0;
         const finalTotal = subtotal - pixDiscount + shippingCost;
 
-        // Save order to localStorage
+        // Salva o pedido no Firestore (vinculado à conta do cliente) + cache local
         const orderObj = {
           id: orderId,
           paymentId: pixData ? pixData.paymentId : (paymentResult ? paymentResult.paymentId : null),
           date: new Date().toLocaleDateString('pt-BR'),
           total: finalTotal,
           items: [...cart],
+          customerName,
+          customerEmail,
+          customerPhone,
+          customerCpf,
+          shippingAddress,
           paymentMethod: paymentMethod,
           status: paymentMethod === 'pix' ? 'Aguardando Pagamento PIX' : 'Pagamento Aprovado',
           step: paymentMethod === 'pix' ? 1 : 2, // 1: Criado, 2: Em Separação, 3: Enviado
           trackingCode: null // Será preenchido pelo Administrador ao despachar nos Correios
         };
 
-        try {
-          const orders = JSON.parse(localStorage.getItem('estilobazar_orders') || '[]');
-          orders.unshift(orderObj);
-          localStorage.setItem('estilobazar_orders', JSON.stringify(orders));
-        } catch (e) {
-          console.error(e);
-        }
+        await saveOrderToFirestore(orderObj);
 
         clearCart();
 
@@ -677,15 +865,11 @@ export function openCheckoutModal() {
             clearInterval(pixPollInterval);
             pixPollInterval = null;
           }
-          try {
-            const orders = JSON.parse(localStorage.getItem('estilobazar_orders') || '[]');
-            const idx = orders.findIndex(o => String(o.id) === String(orderIdToApprove));
-            if (idx !== -1) {
-              orders[idx].status = 'Pagamento Aprovado';
-              orders[idx].step = 2; // Em Separação
-              localStorage.setItem('estilobazar_orders', JSON.stringify(orders));
-            }
-          } catch (e) { console.error(e); }
+          updateOrderInFirestore(orderIdToApprove, {
+            status: 'Pagamento Aprovado',
+            step: 2,
+            paidAt: new Date().toISOString()
+          }).catch(() => {});
 
           if (statusContainer) {
             statusContainer.innerHTML = `

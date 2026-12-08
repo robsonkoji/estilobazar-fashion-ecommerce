@@ -3,12 +3,16 @@ import {
   signOut, 
   onAuthStateChanged 
 } from 'firebase/auth';
-import { auth } from './firebase.js';
+import { doc, getDoc } from 'firebase/firestore';
+import { auth, db } from './firebase.js';
 
 let currentUser = null;
 
 onAuthStateChanged(auth, (user) => {
   currentUser = user;
+  if (!user) {
+    sessionStorage.removeItem('estilobazar_admin_session');
+  }
   window.dispatchEvent(new CustomEvent('admin-auth-changed', { detail: user }));
 });
 
@@ -17,13 +21,27 @@ export function getCurrentUser() {
 }
 
 export function isAuthenticated() {
-  return !!(currentUser || auth.currentUser);
+  return sessionStorage.getItem('estilobazar_admin_session') === 'true' && !!(currentUser || auth.currentUser);
 }
 
 export async function loginAdmin(email, password) {
   try {
     const credential = await signInWithEmailAndPassword(auth, email, password);
+    const uid = credential.user.uid;
+
+    // Impede que contas comuns de clientes acessem o Painel Admin
+    try {
+      const custSnap = await getDoc(doc(db, 'customers', uid));
+      if (custSnap.exists() && custSnap.data()?.role === 'customer' && !custSnap.data()?.isAdmin) {
+        await signOut(auth);
+        currentUser = null;
+        sessionStorage.removeItem('estilobazar_admin_session');
+        return { success: false, error: 'Esta conta é de cliente e não possui acesso administrativo.' };
+      }
+    } catch (_) {}
+
     currentUser = credential.user;
+    sessionStorage.setItem('estilobazar_admin_session', 'true');
     return { success: true, user: credential.user };
   } catch (error) {
     console.error('Erro no login admin:', error);

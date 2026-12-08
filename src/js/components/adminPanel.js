@@ -10,6 +10,7 @@ import { logoutAdmin, getCurrentUser } from '../utils/auth.js';
 import { categories, sizes, conditions, brands } from '../data/products.js';
 import { compressImage } from '../utils/imageCompressor.js';
 import { sendTrackingEmail } from '../services/emailService.js';
+import { getAllOrdersForAdmin, updateOrderInFirestore } from '../services/customerService.js';
 
 let adminProducts = [];
 let editingProductId = null;
@@ -311,8 +312,8 @@ async function loadAdminProducts() {
   renderTableRows(adminProducts);
 }
 
-function loadAdminOrders() {
-  const orders = JSON.parse(localStorage.getItem('estilobazar_orders') || '[]');
+async function loadAdminOrders() {
+  const orders = await getAllOrdersForAdmin();
   renderAdminOrderRows(orders);
 }
 
@@ -368,18 +369,12 @@ function renderAdminOrderRows(orders) {
       const code = prompt(`Digite o código de rastreamento dos Correios para o Pedido #${orderId}:`, 'AA123456789BR');
       if (code && code.trim()) {
         const cleanCode = code.trim().toUpperCase();
-        let targetOrder = null;
-        try {
-          const currentOrders = JSON.parse(localStorage.getItem('estilobazar_orders') || '[]');
-          const idx = currentOrders.findIndex(o => String(o.id) === String(orderId));
-          if (idx !== -1) {
-            currentOrders[idx].trackingCode = cleanCode;
-            currentOrders[idx].step = 3;
-            currentOrders[idx].status = `Enviado nos Correios (Rastreio: ${cleanCode})`;
-            localStorage.setItem('estilobazar_orders', JSON.stringify(currentOrders));
-            targetOrder = currentOrders[idx];
-          }
-        } catch (e) { console.error(e); }
+        await updateOrderInFirestore(orderId, {
+          trackingCode: cleanCode,
+          step: 3,
+          status: `Enviado nos Correios (Rastreio: ${cleanCode})`
+        });
+        const targetOrder = orders.find(o => String(o.id) === String(orderId)) || null;
 
         if (targetOrder) {
           sendTrackingEmail(targetOrder, cleanCode).catch(() => {});
@@ -392,18 +387,13 @@ function renderAdminOrderRows(orders) {
   });
 
   tbody.querySelectorAll('.btn-admin-approve-refund').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const orderId = btn.getAttribute('data-id');
       if (confirm(`Aprovar formalmente o estorno/devolução do Pedido #${orderId}?`)) {
-        try {
-          const currentOrders = JSON.parse(localStorage.getItem('estilobazar_orders') || '[]');
-          const idx = currentOrders.findIndex(o => String(o.id) === String(orderId));
-          if (idx !== -1) {
-            currentOrders[idx].status = 'Devolução Aprovada & Estorno Concluído';
-            currentOrders[idx].statusColor = '#10B981';
-            localStorage.setItem('estilobazar_orders', JSON.stringify(currentOrders));
-          }
-        } catch (e) { console.error(e); }
+        await updateOrderInFirestore(orderId, {
+          status: 'Devolução Aprovada & Estorno Concluído',
+          statusColor: '#10B981'
+        });
         alert(`✅ Devolução do Pedido #${orderId} aprovada e concluída com sucesso!`);
         loadAdminOrders();
       }

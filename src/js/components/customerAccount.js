@@ -1,27 +1,29 @@
 import { openOrdersModal } from './ordersModal.js';
 import { getCart, getFavorites, addToCart } from '../utils/storage.js';
 import { checkPaymentStatus } from '../services/paymentService.js';
+import {
+  getCachedCustomer,
+  setCachedCustomer,
+  loginCustomerAccount,
+  registerCustomerAccount,
+  logoutCustomerAccount,
+  requestCustomerPasswordReset,
+  updateCustomerProfile,
+  getCustomerOrdersFromFirestore,
+  updateOrderInFirestore
+} from '../services/customerService.js';
 
 let activeAccountTab = 'pedidos'; // 'pedidos' | 'consignacao' | 'favoritos' | 'dados'
 let isAuthModeLogin = true;
+let ordersSyncedFromFirestore = false;
 
-// Estado local do usuário cliente
+// Estado do usuário cliente (sincronizado com Firebase Auth + Firestore)
 function getCustomerUser() {
-  const data = localStorage.getItem('estilobazar_customer_user');
-  if (!data) return null;
-  try {
-    return JSON.parse(data);
-  } catch (e) {
-    return null;
-  }
+  return getCachedCustomer();
 }
 
 function setCustomerUser(userObj) {
-  if (!userObj) {
-    localStorage.removeItem('estilobazar_customer_user');
-  } else {
-    localStorage.setItem('estilobazar_customer_user', JSON.stringify(userObj));
-  }
+  setCachedCustomer(userObj);
 }
 
 // Dados de simulação inspirados no Portal do Cliente do Brechó Capricho à Toa
@@ -488,46 +490,102 @@ export function setupCustomerAccountListeners(onAuthSuccess) {
     if (onAuthSuccess) onAuthSuccess();
   };
 
-  // Submit Login
-  const loginForm = document.getElementById('customer-login-form');
-  if (loginForm) {
-    loginForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const email = document.getElementById('c-login-email').value.trim();
-      const name = email.split('@')[0];
-      const user = {
-        name: name.charAt(0).toUpperCase() + name.slice(1),
-        email: email,
-        phone: '(11) 98765-4321',
-        cpf: '123.456.789-00'
-      };
-      setCustomerUser(user);
-      refreshView();
+  // Sincroniza pedidos do Firestore quando o cliente abre a Área do Cliente
+  const currentCustomer = getCustomerUser();
+  if (currentCustomer && !ordersSyncedFromFirestore) {
+    ordersSyncedFromFirestore = true;
+    getCustomerOrdersFromFirestore().then(() => {
+      const view = document.getElementById('main-content-view');
+      if (view && window.location.hash.includes('minha-conta')) {
+        view.innerHTML = renderCustomerAccount();
+        setupCustomerAccountListeners(onAuthSuccess);
+      }
+    }).catch(() => {});
+  }
+
+  // Esqueceu a senha (Firebase Auth)
+  const forgotLink = document.getElementById('forgot-password-link');
+  if (forgotLink) {
+    forgotLink.addEventListener('click', async () => {
+      const email = document.getElementById('c-login-email')?.value.trim() || prompt('Digite o e-mail da sua conta para receber o link de redefinição de senha:');
+      if (!email) return;
+      const res = await requestCustomerPasswordReset(email);
+      if (res.success) {
+        alert(`📧 Enviamos um link de redefinição de senha para ${email}! Verifique sua caixa de entrada e spam.`);
+      } else {
+        alert(`⚠️ ${res.error}`);
+      }
     });
   }
 
-  // Submit Cadastro
+  // Submit Login (Firebase Auth + Firestore)
+  const loginForm = document.getElementById('customer-login-form');
+  if (loginForm) {
+    loginForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = document.getElementById('c-login-email').value.trim();
+      const password = document.getElementById('c-login-password').value;
+      const btn = loginForm.querySelector('button[type="submit"]');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ Entrando...';
+      }
+
+      const res = await loginCustomerAccount(email, password);
+      if (res.success) {
+        ordersSyncedFromFirestore = false;
+        await getCustomerOrdersFromFirestore();
+        ordersSyncedFromFirestore = true;
+        refreshView();
+      } else {
+        alert(`⚠️ ${res.error}`);
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '🔑 Entrar na Minha Conta';
+        }
+      }
+    });
+  }
+
+  // Submit Cadastro (Firebase Auth + Firestore)
   const regForm = document.getElementById('customer-register-form');
   if (regForm) {
-    regForm.addEventListener('submit', (e) => {
+    regForm.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const user = {
+      const btn = regForm.querySelector('button[type="submit"]');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ Criando conta...';
+      }
+
+      const res = await registerCustomerAccount({
         name: document.getElementById('c-reg-name').value.trim(),
         email: document.getElementById('c-reg-email').value.trim(),
         phone: document.getElementById('c-reg-phone').value.trim(),
-        cpf: document.getElementById('c-reg-cpf').value.trim()
-      };
-      setCustomerUser(user);
-      alert('🎉 Conta VIP criada com sucesso! Você ganhou 10% OFF no seu primeiro garimpo.');
-      refreshView();
+        cpf: document.getElementById('c-reg-cpf').value.trim(),
+        password: document.getElementById('c-reg-password').value
+      });
+
+      if (res.success) {
+        ordersSyncedFromFirestore = true;
+        alert('🎉 Conta VIP criada com sucesso! Seus pedidos ficarão salvos na sua conta.');
+        refreshView();
+      } else {
+        alert(`⚠️ ${res.error}`);
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '✨ Criar Minha Conta VIP';
+        }
+      }
     });
   }
 
-  // Logout
+  // Logout (Firebase Auth)
   const logoutBtn = document.getElementById('customer-logout-btn');
   if (logoutBtn) {
-    logoutBtn.addEventListener('click', () => {
-      setCustomerUser(null);
+    logoutBtn.addEventListener('click', async () => {
+      ordersSyncedFromFirestore = false;
+      await logoutCustomerAccount();
       refreshView();
     });
   }
@@ -614,11 +672,10 @@ export function setupCustomerAccountListeners(onAuthSuccess) {
 
         const statusRes = await checkPaymentStatus(paymentId);
         if (statusRes && (statusRes.status === 'approved' || statusRes.status === 'paid')) {
-          if (idx !== -1) {
-            orders[idx].status = 'Pagamento Aprovado';
-            orders[idx].step = 2; // Em Separação
-            localStorage.setItem('estilobazar_orders', JSON.stringify(orders));
-          }
+          await updateOrderInFirestore(orderId, {
+            status: 'Pagamento Aprovado',
+            step: 2
+          });
           alert(`✅ Pagamento do Pedido #${orderId} confirmado pelo banco com sucesso!\n\nO status foi atualizado para "Pagamento Aprovado" e as peças entraram na fila de higienização e embalagem.`);
           refreshView();
           return;
@@ -657,21 +714,19 @@ export function setupCustomerAccountListeners(onAuthSuccess) {
     });
   }
 
-  // Salvar Dados do Perfil
+  // Salvar Dados do Perfil (Firestore + cache)
   const profileForm = document.getElementById('customer-profile-form');
   if (profileForm) {
-    profileForm.addEventListener('submit', (e) => {
+    profileForm.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const current = getCustomerUser() || {};
       const updated = {
-        ...current,
         name: document.getElementById('prof-name').value.trim(),
         phone: document.getElementById('prof-phone').value.trim(),
         cpf: document.getElementById('prof-cpf').value.trim(),
         cep: document.getElementById('prof-cep').value.trim(),
         address: document.getElementById('prof-address').value.trim()
       };
-      setCustomerUser(updated);
+      await updateCustomerProfile(updated);
       alert('✅ Seus dados cadastrais foram atualizados com sucesso!');
     });
   }

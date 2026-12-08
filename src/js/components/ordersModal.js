@@ -1,10 +1,12 @@
 import { showToast } from '../utils/storage.js';
+import { checkPaymentStatus } from '../services/paymentService.js';
+import { getCustomerOrdersFromFirestore, updateOrderInFirestore } from '../services/customerService.js';
 
-export function openOrdersModal() {
+export async function openOrdersModal() {
   const existing = document.getElementById('orders-modal');
   if (existing) existing.remove();
 
-  const orders = JSON.parse(localStorage.getItem('estilobazar_orders') || '[]');
+  const orders = await getCustomerOrdersFromFirestore();
 
   const modal = document.createElement('div');
   modal.className = 'modal-overlay active';
@@ -98,20 +100,27 @@ export function openOrdersModal() {
   document.body.appendChild(modal);
 
   modal.querySelectorAll('.btn-modal-confirm-pix').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       const orderId = btn.getAttribute('data-id');
-      try {
-        const ordersList = JSON.parse(localStorage.getItem('estilobazar_orders') || '[]');
-        const idx = ordersList.findIndex(o => String(o.id) === String(orderId));
-        if (idx !== -1) {
-          ordersList[idx].status = 'Pagamento Aprovado';
-          ordersList[idx].step = 2; // Em Separação
-          localStorage.setItem('estilobazar_orders', JSON.stringify(ordersList));
-        }
-      } catch (e) { console.error(e); }
-      showToast(`✅ Pagamento do Pedido #${orderId} confirmado com sucesso!`);
-      modal.remove();
-      openOrdersModal();
+      btn.disabled = true;
+      btn.textContent = '⏳ Verificando no banco...';
+
+      const target = orders.find(o => String(o.id) === String(orderId));
+      const statusRes = await checkPaymentStatus(target?.paymentId);
+
+      if (statusRes && (statusRes.status === 'approved' || statusRes.status === 'paid')) {
+        await updateOrderInFirestore(orderId, {
+          status: 'Pagamento Aprovado',
+          step: 2
+        });
+        showToast(`✅ Pagamento do Pedido #${orderId} confirmado pelo banco com sucesso!`);
+        modal.remove();
+        openOrdersModal();
+      } else {
+        showToast('⏳ Pagamento ainda não identificado pelo banco. Aguarde alguns instantes e tente novamente.');
+        btn.disabled = false;
+        btn.textContent = '🔄 Verificar Pagamento PIX';
+      }
     });
   });
 
