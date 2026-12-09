@@ -1,6 +1,12 @@
 import { openOrdersModal } from './ordersModal.js';
-import { getCart, getFavorites, addToCart } from '../utils/storage.js';
-import { checkPaymentStatus, cancelPixPayment } from '../services/paymentService.js';
+import { getCart, getFavorites, addToCart, showToast } from '../utils/storage.js';
+import {
+  checkPaymentStatus,
+  cancelPixPayment,
+  createPixPayment,
+  processCreditCardPayment,
+  createCheckoutProPreference
+} from '../services/paymentService.js';
 import {
   getCachedCustomer,
   setCachedCustomer,
@@ -10,7 +16,9 @@ import {
   requestCustomerPasswordReset,
   updateCustomerProfile,
   getCustomerOrdersFromFirestore,
-  updateOrderInFirestore
+  updateOrderInFirestore,
+  savePixCache,
+  getPixCache
 } from '../services/customerService.js';
 
 let activeAccountTab = 'pedidos'; // 'pedidos' | 'consignacao' | 'favoritos' | 'dados'
@@ -273,11 +281,14 @@ function renderTabContent(customer) {
                     ⏳ Aguardando pagamento via PIX. Pague para garantir suas peças garimpadas!
                   </div>
                   <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
-                    <button class="btn btn-outline btn-confirm-pix-action" data-id="${order.id}" style="font-size: 0.78rem; padding: 0.35rem 0.75rem; background: #DCFCE7; color: #15803D; border-color: #8EC490; font-weight: 700;">
-                      ✅ Já Paguei o PIX (Confirmar)
+                    <button class="btn btn-primary btn-pay-pix-action" data-id="${order.id}" style="font-size: 0.78rem; padding: 0.35rem 0.75rem; background: #D97706; border: none;">
+                      📲 Ver QR Code PIX
                     </button>
-                    <button class="btn btn-primary btn-pay-pix-action" data-id="${order.id}" data-total="${order.total}" style="font-size: 0.78rem; padding: 0.35rem 0.75rem; background: #D97706; border: none;">
-                      📲 Ver Chave PIX
+                    <button class="btn btn-outline btn-change-payment-action" data-id="${order.id}" style="font-size: 0.78rem; padding: 0.35rem 0.75rem; background: #FFFFFF; color: #1E40AF; border-color: #93C5FD; font-weight: 700;">
+                      💳 Mudar Forma de Pagamento
+                    </button>
+                    <button class="btn btn-outline btn-confirm-pix-action" data-id="${order.id}" style="font-size: 0.78rem; padding: 0.35rem 0.75rem; background: #DCFCE7; color: #15803D; border-color: #8EC490; font-weight: 700;">
+                      ✅ Já Paguei (Verificar)
                     </button>
                   </div>
                 </div>
@@ -703,17 +714,25 @@ export function setupCustomerAccountListeners(onAuthSuccess) {
     });
   });
 
-  // Ação de Pagar PIX Pendente
+  // Ação de Ver QR Code PIX Pendente (abre modal real com QR Code + polling automático)
   document.querySelectorAll('.btn-pay-pix-action').forEach(btn => {
     btn.addEventListener('click', () => {
       const orderId = btn.getAttribute('data-id');
-      const orderTotal = btn.getAttribute('data-total');
-      const pixKey = `00020126580014br.gov.bcb.pix0136estilobazar-${orderId}-pix5504000053039865802BR5920EstiloBazar%20Moda6009Sao%20Paulo62070503***6304C8A9`;
-      
-      if (navigator.clipboard) {
-        navigator.clipboard.writeText(pixKey).catch(() => {});
+      const targetOrder = getAllCustomerOrders().find(o => String(o.id) === String(orderId));
+      if (targetOrder) {
+        openPendingOrderPaymentModal(targetOrder, 'pix', refreshView);
       }
-      alert(`📲 Chave PIX do Pedido #${orderId} copiada com sucesso!\n\nValor: R$ ${Number(orderTotal || 0).toFixed(2).replace('.', ',')}\nCole no aplicativo do seu banco para concluir o pagamento.`);
+    });
+  });
+
+  // Ação de Mudar Forma de Pagamento em Pedido Pendente
+  document.querySelectorAll('.btn-change-payment-action').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const orderId = btn.getAttribute('data-id');
+      const targetOrder = getAllCustomerOrders().find(o => String(o.id) === String(orderId));
+      if (targetOrder) {
+        openPendingOrderPaymentModal(targetOrder, 'card', refreshView);
+      }
     });
   });
 
@@ -847,6 +866,365 @@ function openCancelRetentionModal(orderId, orderTotal, refreshCallback) {
       alert(`📩 Solicitação de reembolso registrada para o Pedido #${orderId}!\n\nNossa equipe foi notificada no painel da loja e processará o estorno de R$ ${orderTotal.toFixed(2).replace('.', ',')} na mesma forma de pagamento (PIX/Cartão) conforme o Art. 49 do CDC.`);
       modal.remove();
       if (refreshCallback) refreshCallback();
+    });
+  }
+}
+
+/**
+ * Modal de Pagamento para Pedido Pendente em "Meus Pedidos":
+ * - Exibe o QR Code PIX real (com polling automático em tempo real)
+ * - Permite mudar a forma de pagamento (PIX, Cartão de Crédito ou Checkout Pro)
+ */
+function openPendingOrderPaymentModal(order, initialTab = 'pix', refreshCallback) {
+  const existing = document.getElementById('pending-payment-modal');
+  if (existing) existing.remove();
+
+  const customer = getCustomerUser() || {};
+  let activeTab = initialTab; // 'pix' | 'card' | 'mp_pro'
+  let pixData = getPixCache(order.id);
+  let pollInterval = null;
+
+  // Calcula subtotal aproximado dos itens para manter 5% OFF no PIX e valor cheio no cartão
+  const itemsSubtotal = (order.items || []).reduce((acc, it) => acc + Number(it.price || 0) * (it.quantity || 1), 0);
+  const baseTotal = Number(order.total || itemsSubtotal || 1);
+  const cardTotal = order.paymentMethod && order.paymentMethod.toLowerCase().includes('pix')
+    ? Number((baseTotal / 0.95).toFixed(2))
+    : baseTotal;
+
+  const modal = document.createElement('div');
+  modal.className = 'modal-overlay active';
+  modal.id = 'pending-payment-modal';
+  modal.style.cssText = 'position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(44, 48, 46, 0.75); backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: center; z-index: 10000; padding: 1rem;';
+
+  const closeAndCleanup = () => {
+    if (pollInterval) {
+      clearInterval(pollInterval);
+      pollInterval = null;
+    }
+    modal.remove();
+  };
+
+  function startPixPolling(paymentId) {
+    if (pollInterval) clearInterval(pollInterval);
+    if (!paymentId || !/^\d+$/.test(String(paymentId))) return;
+
+    pollInterval = setInterval(async () => {
+      try {
+        const res = await checkPaymentStatus(paymentId);
+        if (res && (res.status === 'approved' || res.status === 'paid')) {
+          clearInterval(pollInterval);
+          pollInterval = null;
+          await updateOrderInFirestore(order.id, {
+            status: 'Pagamento Aprovado',
+            statusColor: '#10B981',
+            step: 2
+          });
+          showToast(`🎉 Pagamento do Pedido #${order.id} aprovado pelo banco em tempo real!`);
+          closeAndCleanup();
+          if (refreshCallback) refreshCallback();
+        }
+      } catch (_) {}
+    }, 3000);
+  }
+
+  async function ensureRealPixQrCode() {
+    if (pixData && pixData.qrCode && pixData.paymentId) {
+      return pixData;
+    }
+
+    const pixContainer = modal.querySelector('#pending-pix-body');
+    if (pixContainer) {
+      pixContainer.innerHTML = `<div style="padding: 2rem; color: var(--c-text-muted);">⏳ Gerando QR Code PIX oficial no Mercado Pago...</div>`;
+    }
+
+    // Se havia um paymentId antigo pendente, cancela antes de gerar um novo
+    if (order.paymentId && /^\d+$/.test(String(order.paymentId))) {
+      await cancelPixPayment(order.paymentId).catch(() => {});
+    }
+
+    // Como createPixPayment aplica 5% de desconto no subtotal, enviamos subtotal = baseTotal / 0.95 para manter o valor exato do pedido
+    const pixSubtotalForExactTotal = Number((baseTotal / 0.95).toFixed(2));
+    const created = await createPixPayment({
+      orderId: order.id,
+      subtotal: pixSubtotalForExactTotal,
+      shippingCost: 0,
+      customerName: customer.name || 'Cliente EstiloBazar',
+      customerEmail: customer.email || 'compras@estilobazar.com.br',
+      customerCpf: customer.cpf || '23851493036'
+    });
+
+    if (created && created.success && created.qrCode) {
+      pixData = created;
+      savePixCache(order.id, created);
+      await updateOrderInFirestore(order.id, {
+        paymentMethod: 'pix',
+        paymentId: String(created.paymentId),
+        status: 'Aguardando Pagamento PIX'
+      });
+      return created;
+    }
+
+    if (pixContainer) {
+      pixContainer.innerHTML = `
+        <div style="padding: 1.5rem; color: #DC2626; background: #FEF2F2; border-radius: 12px; font-size: 0.88rem;">
+          ⚠️ ${(created && created.error) || 'Não foi possível gerar o QR Code PIX agora. Tente novamente ou escolha outra forma de pagamento.'}
+        </div>
+      `;
+    }
+    return null;
+  }
+
+  function renderModal() {
+    modal.innerHTML = `
+      <div class="modal-card" style="background: #FFFFFF !important; max-width: 540px; width: 100%; padding: 2rem; border-radius: 24px; text-align: center; box-shadow: 0 25px 60px rgba(0,0,0,0.4); border: 1px solid rgba(196, 230, 197, 0.9); position: relative; max-height: 92vh; overflow-y: auto;">
+        <button class="modal-close" id="pending-pay-close" style="position: absolute; top: 16px; right: 20px; font-size: 1.8rem; background: none; border: none; cursor: pointer; color: var(--c-text-muted);">&times;</button>
+
+        <span class="badge-curated" style="margin-bottom: 0.5rem;">Pedido #${order.id}</span>
+        <h3 style="font-family: var(--font-heading); font-size: 1.45rem; color: #2C302E; margin: 0 0 1rem 0;">
+          Pagamento &amp; Forma de Pagamento
+        </h3>
+
+        <!-- Abas de Forma de Pagamento -->
+        <div style="display: flex; gap: 0.4rem; margin-bottom: 1.2rem;">
+          <button type="button" class="btn ${activeTab === 'pix' ? 'btn-primary' : 'btn-outline'}" data-paytab="pix" style="flex: 1; font-size: 0.8rem; padding: 0.55rem 0.4rem;">
+            ⚡ PIX (QR Code)
+          </button>
+          <button type="button" class="btn ${activeTab === 'card' ? 'btn-primary' : 'btn-outline'}" data-paytab="card" style="flex: 1; font-size: 0.8rem; padding: 0.55rem 0.4rem;">
+            💳 Cartão (6x)
+          </button>
+          <button type="button" class="btn ${activeTab === 'mp_pro' ? 'btn-primary' : 'btn-outline'}" data-paytab="mp_pro" style="flex: 1; font-size: 0.8rem; padding: 0.55rem 0.4rem;">
+            🛡️ Mercado Pago
+          </button>
+        </div>
+
+        ${activeTab === 'pix' ? `
+          <div id="pending-pix-body">
+            ${pixData && pixData.qrCode ? `
+              <div style="font-size: 1.4rem; font-weight: 800; color: #2E7D32; margin-bottom: 0.8rem;">
+                Total PIX: R$ ${baseTotal.toFixed(2).replace('.', ',')}
+              </div>
+              <div style="background: #FFFFFF; padding: 1rem; border-radius: 14px; display: inline-block; border: 2px solid var(--c-mint-dark); margin-bottom: 0.9rem; box-shadow: 0 4px 15px rgba(0,0,0,0.08);">
+                ${pixData.qrCodeBase64 ? `
+                  <img src="data:image/jpeg;base64,${pixData.qrCodeBase64}" alt="QR Code PIX Oficial" style="width: 210px; height: 210px; display: block; border-radius: 8px;" />
+                ` : `
+                  <img src="https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=10&data=${encodeURIComponent(pixData.qrCode)}" alt="QR Code PIX Oficial" style="width: 210px; height: 210px; display: block; border-radius: 8px;" />
+                `}
+              </div>
+              <p style="font-size: 0.82rem; color: var(--c-text-muted); margin-bottom: 0.8rem;">
+                Escaneie o QR Code no aplicativo do seu banco ou copie o código abaixo. A confirmação é automática em poucos segundos!
+              </p>
+              <button type="button" id="pending-copy-pix-btn" class="btn btn-primary" style="width: 100%; margin-bottom: 0.6rem; font-size: 0.88rem;">
+                📋 Copiar Chave PIX Copia e Cola
+              </button>
+              <button type="button" id="pending-check-pix-btn" class="btn btn-outline" style="width: 100%; font-size: 0.82rem; border-color: var(--c-mint-dark); color: #2E7D32;">
+                🔄 Já Paguei! Verificar no Banco
+              </button>
+            ` : `
+              <div style="padding: 2rem; color: var(--c-text-muted);">⏳ Gerando QR Code PIX oficial no Mercado Pago...</div>
+            `}
+          </div>
+        ` : activeTab === 'card' ? `
+          <form id="pending-card-form" style="text-align: left;">
+            <div style="background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; padding: 0.8rem 1rem; margin-bottom: 1rem; text-align: center;">
+              <div style="font-size: 0.8rem; color: var(--c-text-muted);">Novo total no Cartão de Crédito:</div>
+              <div style="font-size: 1.35rem; font-weight: 800; color: #2C302E;">R$ ${cardTotal.toFixed(2).replace('.', ',')}</div>
+            </div>
+            <div style="margin-bottom: 0.7rem;">
+              <label style="display: block; font-size: 0.78rem; font-weight: 700; margin-bottom: 0.25rem;">Número do Cartão *</label>
+              <input type="text" id="pending-card-num" class="search-input" style="width: 100%;" required placeholder="0000 0000 0000 0000" />
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.7rem; margin-bottom: 0.7rem;">
+              <div>
+                <label style="display: block; font-size: 0.78rem; font-weight: 700; margin-bottom: 0.25rem;">Validade *</label>
+                <input type="text" id="pending-card-exp" class="search-input" style="width: 100%;" required placeholder="MM/AA" />
+              </div>
+              <div>
+                <label style="display: block; font-size: 0.78rem; font-weight: 700; margin-bottom: 0.25rem;">CVV *</label>
+                <input type="text" id="pending-card-cvv" class="search-input" style="width: 100%;" required maxlength="4" placeholder="123" />
+              </div>
+            </div>
+            <div style="margin-bottom: 0.7rem;">
+              <label style="display: block; font-size: 0.78rem; font-weight: 700; margin-bottom: 0.25rem;">Nome no Cartão *</label>
+              <input type="text" id="pending-card-holder" class="search-input" style="width: 100%;" required placeholder="Como impresso no cartão" value="${customer.name || ''}" />
+            </div>
+            <div style="margin-bottom: 1rem;">
+              <label style="display: block; font-size: 0.78rem; font-weight: 700; margin-bottom: 0.25rem;">Parcelas *</label>
+              <select id="pending-card-inst" class="sort-select" style="width: 100%;">
+                <option value="1">1x de R$ ${cardTotal.toFixed(2).replace('.', ',')} (sem juros)</option>
+                <option value="2">2x de R$ ${(cardTotal / 2).toFixed(2).replace('.', ',')} (sem juros)</option>
+                <option value="3">3x de R$ ${(cardTotal / 3).toFixed(2).replace('.', ',')} (sem juros)</option>
+                <option value="6">6x de R$ ${(cardTotal / 6).toFixed(2).replace('.', ',')} (sem juros)</option>
+              </select>
+            </div>
+            <button type="submit" id="pending-card-submit" class="btn btn-primary" style="width: 100%; padding: 0.85rem;">
+              🔒 Pagar com Cartão Agora
+            </button>
+          </form>
+        ` : `
+          <div style="background: linear-gradient(135deg, #E0F2FE 0%, #FFFFFF 100%); border: 2px solid #009EE3; border-radius: 16px; padding: 1.4rem;">
+            <div style="font-size: 2.2rem; margin-bottom: 0.3rem;">🛡️</div>
+            <div style="font-weight: 800; font-size: 1rem; color: #0070A3; margin-bottom: 0.4rem;">
+              Pagar via Mercado Pago Checkout Pro
+            </div>
+            <p style="font-size: 0.84rem; color: var(--c-text-main); margin-bottom: 1rem; line-height: 1.4;">
+              Você será redirecionado ao ambiente oficial do Mercado Pago para escolher Cartão, Saldo Mercado Pago, Boleto ou PIX.
+            </p>
+            <button type="button" id="pending-mppro-btn" class="btn btn-primary" style="width: 100%; background: #009EE3; border: none; padding: 0.85rem;">
+              🚀 Ir para o Mercado Pago (R$ ${baseTotal.toFixed(2).replace('.', ',')})
+            </button>
+          </div>
+        `}
+      </div>
+    `;
+
+    attachModalEvents();
+  }
+
+  function attachModalEvents() {
+    const closeBtn = modal.querySelector('#pending-pay-close');
+    if (closeBtn) closeBtn.addEventListener('click', closeAndCleanup);
+
+    modal.querySelectorAll('[data-paytab]').forEach(tabBtn => {
+      tabBtn.addEventListener('click', async () => {
+        activeTab = tabBtn.getAttribute('data-paytab');
+        if (activeTab !== 'pix' && pollInterval) {
+          clearInterval(pollInterval);
+          pollInterval = null;
+        }
+        renderModal();
+        if (activeTab === 'pix') {
+          const ready = await ensureRealPixQrCode();
+          if (ready) {
+            renderModal();
+            startPixPolling(ready.paymentId);
+          }
+        }
+      });
+    });
+
+    const copyBtn = modal.querySelector('#pending-copy-pix-btn');
+    if (copyBtn && pixData?.qrCode) {
+      copyBtn.addEventListener('click', () => {
+        if (navigator.clipboard) {
+          navigator.clipboard.writeText(pixData.qrCode).catch(() => {});
+        }
+        showToast('Chave PIX Copia e Cola copiada com sucesso! 📱');
+        copyBtn.textContent = '✓ Chave PIX Copiada!';
+      });
+    }
+
+    const checkBtn = modal.querySelector('#pending-check-pix-btn');
+    if (checkBtn) {
+      checkBtn.addEventListener('click', async () => {
+        checkBtn.disabled = true;
+        checkBtn.textContent = '⏳ Consultando banco...';
+        const pid = pixData?.paymentId || order.paymentId;
+        const res = await checkPaymentStatus(pid);
+        if (res && (res.status === 'approved' || res.status === 'paid')) {
+          await updateOrderInFirestore(order.id, {
+            status: 'Pagamento Aprovado',
+            statusColor: '#10B981',
+            step: 2
+          });
+          showToast(`✅ Pagamento do Pedido #${order.id} confirmado pelo banco!`);
+          closeAndCleanup();
+          if (refreshCallback) refreshCallback();
+        } else {
+          showToast('⏳ Pagamento ainda não identificado pelo banco. Aguarde alguns instantes após pagar!');
+          checkBtn.disabled = false;
+          checkBtn.textContent = '🔄 Já Paguei! Verificar no Banco';
+        }
+      });
+    }
+
+    const cardForm = modal.querySelector('#pending-card-form');
+    if (cardForm) {
+      cardForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const submitBtn = modal.querySelector('#pending-card-submit');
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = '⏳ Processando cartão...';
+        }
+
+        const result = await processCreditCardPayment({
+          number: modal.querySelector('#pending-card-num')?.value || '',
+          expiry: modal.querySelector('#pending-card-exp')?.value || '',
+          cvv: modal.querySelector('#pending-card-cvv')?.value || '',
+          holderName: modal.querySelector('#pending-card-holder')?.value || '',
+          installments: modal.querySelector('#pending-card-inst')?.value || 1
+        }, { subtotal: cardTotal, shippingCost: 0 });
+
+        if (!result.success) {
+          showToast(`⚠️ ${result.error}`);
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = '🔒 Pagar com Cartão Agora';
+          }
+          return;
+        }
+
+        // Anula o PIX pendente antigo no Mercado Pago (se houver)
+        const oldPid = pixData?.paymentId || order.paymentId;
+        if (oldPid && /^\d+$/.test(String(oldPid))) {
+          await cancelPixPayment(oldPid).catch(() => {});
+        }
+
+        await updateOrderInFirestore(order.id, {
+          paymentMethod: 'Cartão de Crédito',
+          paymentId: result.paymentId,
+          total: cardTotal,
+          status: 'Pagamento Aprovado',
+          statusColor: '#10B981',
+          step: 2
+        });
+
+        showToast(`✅ Forma de pagamento alterada para Cartão e Pedido #${order.id} aprovado!`);
+        closeAndCleanup();
+        if (refreshCallback) refreshCallback();
+      });
+    }
+
+    const mpProBtn = modal.querySelector('#pending-mppro-btn');
+    if (mpProBtn) {
+      mpProBtn.addEventListener('click', async () => {
+        mpProBtn.disabled = true;
+        mpProBtn.textContent = '⏳ Conectando ao Mercado Pago...';
+
+        const prefRes = await createCheckoutProPreference({
+          orderId: order.id,
+          subtotal: baseTotal,
+          shippingCost: 0,
+          paymentMethod: 'card',
+          customerName: customer.name || 'Cliente EstiloBazar',
+          customerEmail: customer.email || 'compras@estilobazar.com.br',
+          customerCpf: customer.cpf || '23851493036'
+        });
+
+        if (prefRes && prefRes.success && prefRes.initPoint) {
+          await updateOrderInFirestore(order.id, {
+            paymentMethod: 'Mercado Pago Checkout Pro',
+            status: 'Aguardando Pagamento no Mercado Pago'
+          });
+          window.location.href = prefRes.initPoint;
+        } else {
+          showToast(`⚠️ ${(prefRes && prefRes.error) || 'Não foi possível conectar ao Mercado Pago.'}`);
+          mpProBtn.disabled = false;
+          mpProBtn.textContent = `🚀 Ir para o Mercado Pago (R$ ${baseTotal.toFixed(2).replace('.', ',')})`;
+        }
+      });
+    }
+  }
+
+  document.body.appendChild(modal);
+  renderModal();
+
+  if (activeTab === 'pix') {
+    ensureRealPixQrCode().then(ready => {
+      if (ready) {
+        renderModal();
+        startPixPolling(ready.paymentId);
+      }
     });
   }
 }

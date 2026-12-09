@@ -20,6 +20,32 @@ import { auth, db } from '../utils/firebase.js';
 
 const CUSTOMER_STORAGE_KEY = 'estilobazar_customer_user';
 const ORDERS_STORAGE_KEY = 'estilobazar_orders';
+const PIX_CACHE_STORAGE_KEY = 'estilobazar_pix_cache';
+
+export function savePixCache(orderId, pixData) {
+  if (!orderId || !pixData || !pixData.qrCode) return;
+  try {
+    const cache = JSON.parse(localStorage.getItem(PIX_CACHE_STORAGE_KEY) || '{}');
+    cache[String(orderId)] = {
+      paymentId: pixData.paymentId || null,
+      qrCode: pixData.qrCode,
+      qrCodeBase64: pixData.qrCodeBase64 || null,
+      totalAmount: pixData.totalAmount || null,
+      expiresAt: pixData.expiresAt || null
+    };
+    localStorage.setItem(PIX_CACHE_STORAGE_KEY, JSON.stringify(cache));
+  } catch (_) {}
+}
+
+export function getPixCache(orderId) {
+  if (!orderId) return null;
+  try {
+    const cache = JSON.parse(localStorage.getItem(PIX_CACHE_STORAGE_KEY) || '{}');
+    return cache[String(orderId)] || null;
+  } catch {
+    return null;
+  }
+}
 
 export function getCachedCustomer() {
   const raw = localStorage.getItem(CUSTOMER_STORAGE_KEY);
@@ -293,7 +319,7 @@ export async function saveOrderToFirestore(orderObj) {
  * Atualiza um pedido existente no Firestore e no cache local
  */
 export async function updateOrderInFirestore(orderId, updates) {
-  const allowedUpdateKeys = ['status', 'statusColor', 'step', 'trackingCode'];
+  const allowedUpdateKeys = ['status', 'statusColor', 'step', 'trackingCode', 'paymentMethod', 'paymentId', 'total'];
   const cleanUpdates = {};
   for (const key of allowedUpdateKeys) {
     if (key in updates && updates[key] !== undefined) {

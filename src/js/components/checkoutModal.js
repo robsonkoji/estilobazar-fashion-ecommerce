@@ -7,7 +7,8 @@ import {
   loginCustomerAccount,
   updateCustomerProfile,
   saveOrderToFirestore,
-  updateOrderInFirestore
+  updateOrderInFirestore,
+  savePixCache
 } from '../services/customerService.js';
 
 export function openCheckoutModal() {
@@ -784,6 +785,7 @@ export function openCheckoutModal() {
             finishBtn.textContent = '🔒 Finalizar Pedido Seguro';
             return;
           }
+          savePixCache(orderId, pixData);
           paymentResult = {
             success: true,
             status: 'pending'

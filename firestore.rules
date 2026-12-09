@@ -41,10 +41,10 @@ rules_version = '2';
 //   - customerName: string (required, 0..120 chars)
 //   - customerPhone: string (required, 0..30 chars)
 //   - date: string (optional, 0..30 chars)
-//   - total: number (required, immutable, 0..1000000)
+//   - total: number (required, immutable once step >= 2, 0..1000000)
 //   - items: list (required, immutable, 1..50 items)
-//   - paymentMethod: string (required, immutable, 1..60 chars)
-//   - paymentId: string | number | null (optional, string <= 100 chars)
+//   - paymentMethod: string (required, immutable once step >= 2, 1..60 chars)
+//   - paymentId: string | number | null (optional, immutable once step >= 2, string <= 100 chars)
 //   - status: string (required, 1..120 chars)
 //   - statusColor: string (optional, 0..30 chars)
 //   - step: int (required, 0..5)
@@ -207,12 +207,24 @@ service cloud.firestore {
 
       allow update: if isAuthenticated() &&
         isValidOrder(request.resource.data) &&
-        areImmutableFieldsUnchanged(['id', 'customerUid', 'createdAt', 'items', 'total', 'paymentMethod']) &&
+        areImmutableFieldsUnchanged(['id', 'customerUid', 'createdAt', 'items']) &&
         (
           (resource.data.customerUid == request.auth.uid &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'statusColor', 'step', 'updatedAt'])) ||
+            resource.data.step == 1 &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'statusColor', 'step', 'updatedAt',
+              'paymentMethod', 'paymentId', 'total'
+            ])) ||
+          (resource.data.customerUid == request.auth.uid &&
+            areImmutableFieldsUnchanged(['total', 'paymentMethod', 'paymentId']) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'statusColor', 'step', 'updatedAt'
+            ])) ||
           (isAdmin() &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['trackingCode', 'step', 'status', 'statusColor', 'updatedAt']))
+            areImmutableFieldsUnchanged(['total', 'paymentMethod', 'paymentId']) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'trackingCode', 'step', 'status', 'statusColor', 'updatedAt'
+            ]))
         );
 
       allow delete: if false;
