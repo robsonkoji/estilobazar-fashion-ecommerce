@@ -1,4 +1,5 @@
 import { getCart, clearCart, showToast } from '../utils/storage.js';
+import { openForgotPasswordModal } from './passwordResetModal.js';
 import { createPixPayment, processCreditCardPayment, checkPaymentStatus, createCheckoutProPreference } from '../services/paymentService.js';
 import { calculateSmartShipping, fetchAddressByCep } from '../services/shippingService.js';
 import {
@@ -87,7 +88,12 @@ export function openCheckoutModal() {
                 <button type="button" id="checkout-inline-login-submit" class="btn btn-primary" style="padding: 0.6rem 0.9rem; font-size: 0.8rem;">
                   Entrar
                 </button>
-                <div id="checkout-inline-login-error" style="grid-column: 1 / -1; color: #DC2626; font-size: 0.78rem; display: none;"></div>
+                <div style="grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center;">
+                  <div id="checkout-inline-login-error" style="color: #DC2626; font-size: 0.78rem; display: none;"></div>
+                  <button type="button" id="checkout-forgot-password-btn" style="background: none; border: none; padding: 0; font-size: 0.76rem; color: #92400E; text-decoration: underline; cursor: pointer; margin-left: auto;">
+                    Esqueceu sua senha?
+                  </button>
+                </div>
               </div>
             ` : ''}
           </div>
@@ -478,6 +484,14 @@ export function openCheckoutModal() {
         modal.innerHTML = renderModalContent();
         attachStep1Listeners();
         attachGeneralListeners();
+      });
+    }
+
+    const checkoutForgotBtn = modal.querySelector('#checkout-forgot-password-btn');
+    if (checkoutForgotBtn) {
+      checkoutForgotBtn.addEventListener('click', () => {
+        const emailVal = modal.querySelector('#checkout-login-email')?.value.trim() || checkoutFormData.email || '';
+        openForgotPasswordModal(emailVal);
       });
     }
 

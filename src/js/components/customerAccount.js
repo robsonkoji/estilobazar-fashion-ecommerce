@@ -1,4 +1,5 @@
 import { openOrdersModal } from './ordersModal.js';
+import { openForgotPasswordModal } from './passwordResetModal.js';
 import { getCart, getFavorites, addToCart, showToast } from '../utils/storage.js';
 import {
   checkPaymentStatus,
@@ -13,7 +14,8 @@ import {
   loginCustomerAccount,
   registerCustomerAccount,
   logoutCustomerAccount,
-  requestCustomerPasswordReset,
+  changeCustomerPassword,
+  evaluatePasswordStrength,
   updateCustomerProfile,
   getCustomerOrdersFromFirestore,
   updateOrderInFirestore,
@@ -140,7 +142,7 @@ function renderAuthView() {
             <div style="margin-bottom: 1.5rem;">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem;">
                 <label style="font-size: 0.82rem; font-weight: 700;">Sua Senha *</label>
-                <a href="javascript:void(0)" id="forgot-password-link" style="font-size: 0.78rem; color: var(--c-pink-dark); text-decoration: underline;">Esqueceu a senha?</a>
+                <button type="button" id="forgot-password-link" style="background: none; border: none; padding: 0; font-size: 0.78rem; color: var(--c-pink-dark); text-decoration: underline; cursor: pointer; font-weight: 600;">Esqueceu a senha?</button>
               </div>
               <input type="password" id="c-login-password" class="search-input" style="width: 100%;" required placeholder="••••••••" />
             </div>
@@ -470,6 +472,45 @@ function renderTabContent(customer) {
             </button>
           </form>
         </div>
+
+        <!-- Segurança & Alteração de Senha (com reautenticação obrigatória) -->
+        <div class="glass-panel" style="padding: 1.5rem; border-radius: var(--radius-lg); max-width: 650px; margin-top: 1.5rem;">
+          <h3 style="font-size: 1.15rem; font-family: var(--font-heading); margin-bottom: 0.3rem;">🔐 Segurança &amp; Alteração de Senha</h3>
+          <p style="font-size: 0.82rem; color: var(--c-text-muted); margin-bottom: 1.2rem;">
+            Para sua proteção, exigimos a confirmação da senha atual antes de definir uma nova senha forte.
+          </p>
+
+          <form id="customer-change-password-form">
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-bottom: 1rem;">
+              <div style="grid-column: 1 / -1;">
+                <label style="display: block; font-size: 0.82rem; font-weight: 700; margin-bottom: 0.3rem;">Senha Atual *</label>
+                <input type="password" id="pwd-current" class="search-input" style="width: 100%;" required autocomplete="current-password" placeholder="Digite sua senha atual" />
+              </div>
+
+              <div>
+                <label style="display: block; font-size: 0.82rem; font-weight: 700; margin-bottom: 0.3rem;">Nova Senha *</label>
+                <input type="password" id="pwd-new" class="search-input" style="width: 100%;" required autocomplete="new-password" placeholder="Mín. 8 chars (A-Z, a-z, 0-9)" />
+              </div>
+
+              <div>
+                <label style="display: block; font-size: 0.82rem; font-weight: 700; margin-bottom: 0.3rem;">Confirmar Nova Senha *</label>
+                <input type="password" id="pwd-confirm" class="search-input" style="width: 100%;" required autocomplete="new-password" placeholder="Repita a nova senha" />
+              </div>
+            </div>
+
+            <div style="height: 5px; background: #E5E7EB; border-radius: 99px; margin-bottom: 0.35rem; overflow: hidden;">
+              <div id="pwd-strength-bar" style="height: 100%; width: 0%; transition: all 0.2s;"></div>
+            </div>
+            <div id="pwd-strength-text" style="font-size: 0.76rem; font-weight: 700; margin-bottom: 0.8rem; color: var(--c-text-muted);"></div>
+
+            <div id="pwd-change-error" style="display: none; background: #FEF2F2; border: 1px solid #FCA5A5; color: #B91C1C; padding: 0.6rem 0.8rem; border-radius: 10px; font-size: 0.82rem; margin-bottom: 0.9rem;"></div>
+            <div id="pwd-change-success" style="display: none; background: #F0FDF4; border: 1px solid #86EFAC; color: #15803D; padding: 0.6rem 0.8rem; border-radius: 10px; font-size: 0.82rem; margin-bottom: 0.9rem;"></div>
+
+            <button type="submit" id="pwd-change-submit" class="btn btn-outline" style="padding: 0.65rem 1.3rem; font-size: 0.88rem; border-color: var(--c-pink-dark); color: var(--c-pink-dark); font-weight: 700;">
+              🛡️ Alterar Minha Senha
+            </button>
+          </form>
+        </div>
       `;
   }
 }
@@ -518,18 +559,13 @@ export function setupCustomerAccountListeners(onAuthSuccess) {
     }).catch(() => {});
   }
 
-  // Esqueceu a senha (Firebase Auth)
+  // Esqueceu a senha (Modal profissional de recuperação Firebase Auth)
   const forgotLink = document.getElementById('forgot-password-link');
   if (forgotLink) {
-    forgotLink.addEventListener('click', async () => {
-      const email = document.getElementById('c-login-email')?.value.trim() || prompt('Digite o e-mail da sua conta para receber o link de redefinição de senha:');
-      if (!email) return;
-      const res = await requestCustomerPasswordReset(email);
-      if (res.success) {
-        alert(`📧 Enviamos um link de redefinição de senha para ${email}! Verifique sua caixa de entrada e spam.`);
-      } else {
-        alert(`⚠️ ${res.error}`);
-      }
+    forgotLink.addEventListener('click', (e) => {
+      e.preventDefault();
+      const prefilledEmail = document.getElementById('c-login-email')?.value.trim() || '';
+      openForgotPasswordModal(prefilledEmail);
     });
   }
 
@@ -758,6 +794,74 @@ export function setupCustomerAccountListeners(onAuthSuccess) {
       };
       await updateCustomerProfile(updated);
       alert('✅ Seus dados cadastrais foram atualizados com sucesso!');
+    });
+  }
+
+  // Alterar Senha com Reautenticação na aba Meus Dados
+  const pwdForm = document.getElementById('customer-change-password-form');
+  if (pwdForm) {
+    const newPwdInput = document.getElementById('pwd-new');
+    const bar = document.getElementById('pwd-strength-bar');
+    const txt = document.getElementById('pwd-strength-text');
+
+    newPwdInput?.addEventListener('input', () => {
+      const s = evaluatePasswordStrength(newPwdInput.value);
+      if (bar) {
+        bar.style.width = `${(s.score / 4) * 100}%`;
+        bar.style.background = s.color;
+      }
+      if (txt) {
+        txt.textContent = newPwdInput.value
+          ? `Força da senha: ${s.label} (use mín. 8 caracteres, maiúscula, minúscula e número)`
+          : '';
+        txt.style.color = s.color;
+      }
+    });
+
+    pwdForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById('pwd-change-error');
+      const okEl = document.getElementById('pwd-change-success');
+      const btn = document.getElementById('pwd-change-submit');
+      if (errEl) errEl.style.display = 'none';
+      if (okEl) okEl.style.display = 'none';
+
+      const currentPass = document.getElementById('pwd-current').value;
+      const newPass = document.getElementById('pwd-new').value;
+      const confirmPass = document.getElementById('pwd-confirm').value;
+
+      if (newPass !== confirmPass) {
+        if (errEl) {
+          errEl.textContent = 'A confirmação da nova senha não coincide.';
+          errEl.style.display = 'block';
+        }
+        return;
+      }
+
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ Validando e atualizando...';
+      }
+
+      const res = await changeCustomerPassword(currentPass, newPass);
+      if (res.success) {
+        pwdForm.reset();
+        if (bar) bar.style.width = '0%';
+        if (txt) txt.textContent = '';
+        if (okEl) {
+          okEl.textContent = '✅ Senha alterada com sucesso!';
+          okEl.style.display = 'block';
+        }
+        showToast('🛡️ Sua senha foi atualizada com sucesso!');
+      } else if (errEl) {
+        errEl.textContent = res.error;
+        errEl.style.display = 'block';
+      }
+
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '🛡️ Alterar Minha Senha';
+      }
     });
   }
 }

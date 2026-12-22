@@ -4,6 +4,11 @@ import {
   signInWithEmailAndPassword,
   signOut,
   sendPasswordResetEmail,
+  verifyPasswordResetCode,
+  confirmPasswordReset,
+  reauthenticateWithCredential,
+  EmailAuthProvider,
+  updatePassword,
   onAuthStateChanged
 } from 'firebase/auth';
 import {
@@ -215,17 +220,137 @@ export async function logoutCustomerAccount() {
 }
 
 /**
- * Envia e-mail oficial de redefinição de senha pelo Firebase Auth
+ * Valida força da senha segundo boas práticas de segurança (mín. 8 chars, maiúscula, minúscula e número)
+ */
+export function evaluatePasswordStrength(password = '') {
+  const checks = {
+    length: password.length >= 8,
+    upper: /[A-Z]/.test(password),
+    lower: /[a-z]/.test(password),
+    number: /\d/.test(password)
+  };
+  const score = Object.values(checks).filter(Boolean).length;
+  const levels = [
+    { label: 'Muito fraca', color: '#DC2626' },
+    { label: 'Fraca', color: '#EF4444' },
+    { label: 'Média', color: '#F59E0B' },
+    { label: 'Boa', color: '#10B981' },
+    { label: 'Forte', color: '#15803D' }
+  ];
+  return {
+    valid: checks.length && checks.upper && checks.lower && checks.number,
+    checks,
+    score,
+    ...levels[score]
+  };
+}
+
+/**
+ * Envia e-mail oficial de redefinição de senha pelo Firebase Auth (em Português, com proteção anti-enumeração)
  */
 export async function requestCustomerPasswordReset(emailInput) {
   const email = (emailInput || '').trim().toLowerCase();
-  if (!email || !email.includes('@')) {
-    return { success: false, error: 'Digite seu e-mail cadastrado primeiro.' };
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { success: false, error: 'Informe um endereço de e-mail válido.' };
   }
+
   try {
-    await sendPasswordResetEmail(auth, email);
+    auth.languageCode = 'pt';
+    const actionCodeSettings = {
+      url: `${window.location.origin}/#minha-conta`,
+      handleCodeInApp: false
+    };
+    await sendPasswordResetEmail(auth, email, actionCodeSettings);
     return { success: true };
   } catch (error) {
+    // Segurança (OWASP): não revela se o e-mail existe ou não na base
+    if (error?.code === 'auth/user-not-found') {
+      return { success: true };
+    }
+    if (error?.code === 'auth/unauthorized-continue-uri' || error?.code === 'auth/invalid-continue-uri') {
+      // Fallback sem continueUrl caso o domínio ainda não esteja na whitelist de Authorized Domains do Firebase
+      try {
+        await sendPasswordResetEmail(auth, email);
+        return { success: true };
+      } catch (fallbackErr) {
+        if (fallbackErr?.code === 'auth/user-not-found') return { success: true };
+        return { success: false, error: formatAuthError(fallbackErr) };
+      }
+    }
+    return { success: false, error: formatAuthError(error) };
+  }
+}
+
+/**
+ * Verifica um código criptográfico (oobCode) de redefinição de senha do Firebase Auth
+ */
+export async function verifyResetCode(oobCode) {
+  try {
+    const email = await verifyPasswordResetCode(auth, oobCode);
+    return { success: true, email };
+  } catch (error) {
+    return {
+      success: false,
+      error: 'Este link de redefinição expirou ou já foi utilizado. Solicite um novo link.'
+    };
+  }
+}
+
+/**
+ * Conclui a redefinição de senha usando o oobCode validado do Firebase Auth
+ */
+export async function completePasswordReset(oobCode, newPassword) {
+  const strength = evaluatePasswordStrength(newPassword);
+  if (!strength.valid) {
+    return {
+      success: false,
+      error: 'A nova senha precisa ter no mínimo 8 caracteres, incluindo letra maiúscula, minúscula e número.'
+    };
+  }
+  try {
+    await confirmPasswordReset(auth, oobCode, newPassword);
+    return { success: true };
+  } catch (error) {
+    if (error?.code === 'auth/expired-action-code' || error?.code === 'auth/invalid-action-code') {
+      return { success: false, error: 'Link expirado ou inválido. Solicite um novo e-mail de recuperação.' };
+    }
+    return { success: false, error: formatAuthError(error) };
+  }
+}
+
+/**
+ * Altera a senha do cliente logado exigindo reautenticação com a senha atual
+ */
+export async function changeCustomerPassword(currentPassword, newPassword) {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    return { success: false, error: 'Sua sessão expirou. Faça login novamente para alterar sua senha.' };
+  }
+
+  const strength = evaluatePasswordStrength(newPassword);
+  if (!strength.valid) {
+    return {
+      success: false,
+      error: 'A nova senha precisa ter no mínimo 8 caracteres, incluindo letra maiúscula, minúscula e número.'
+    };
+  }
+
+  if (currentPassword === newPassword) {
+    return { success: false, error: 'A nova senha deve ser diferente da senha atual.' };
+  }
+
+  try {
+    const credential = EmailAuthProvider.credential(user.email, currentPassword);
+    await reauthenticateWithCredential(user, credential);
+    await updatePassword(user, newPassword);
+    return { success: true };
+  } catch (error) {
+    if (error?.code === 'auth/wrong-password' || error?.code === 'auth/invalid-credential') {
+      return { success: false, error: 'A senha atual informada está incorreta.' };
+    }
+    if (error?.code === 'auth/requires-recent-login') {
+      return { success: false, error: 'Por segurança, saia e entre novamente na conta antes de alterar a senha.' };
+    }
     return { success: false, error: formatAuthError(error) };
   }
 }

@@ -32,6 +32,7 @@ import { renderAdminLogin, setupAdminLoginListeners } from './components/adminLo
 import { renderAdminPanel, setupAdminPanelListeners } from './components/adminPanel.js';
 import { renderComingSoonPage, setupComingSoonListeners } from './components/comingSoon.js';
 import { renderCustomerAccount, setupCustomerAccountListeners } from './components/customerAccount.js';
+import { openConfirmPasswordResetModal } from './components/passwordResetModal.js';
 import { listenAndAutoSendVipEmails } from './services/emailService.js';
 
 // Flag de Modo de Manutenção / Em Breve (defina como false para lançar publicamente!)
@@ -183,6 +184,14 @@ function initApp() {
 
   // Verifica retorno automático de pagamento do Mercado Pago
   checkMercadoPagoReturn();
+
+  // Verifica link oficial de redefinição de senha do Firebase Auth (?mode=resetPassword&oobCode=...)
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('mode') === 'resetPassword' && params.get('oobCode')) {
+      openConfirmPasswordResetModal(params.get('oobCode'));
+    }
+  } catch (_) {}
 
   // Setup Page Router
   setupRouter((route) => {
