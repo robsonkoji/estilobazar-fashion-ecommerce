@@ -1,12 +1,51 @@
-name: PR Preview Deploy (Validação Isolada por PR)
+name: PR Validation & Preview (GitFlow)
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  checks: write
+  contents: read
+  pull-requests: write
 
 jobs:
+  # 1. Validação obrigatória das regras do GitFlow
+  validate_gitflow:
+    name: 🧭 Validar Regras GitFlow
+    runs-on: ubuntu-latest
+    steps:
+      - name: 🔍 Verificar branch de origem e destino
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          echo "PR: ${HEAD_REF} -> ${BASE_REF}"
+
+          if [ "$BASE_REF" = "develop" ]; then
+            if [[ ! "$HEAD_REF" =~ ^(feature|fix|chore|refactor|docs|hotfix)/[a-z0-9._-]+$ ]] && [[ "$HEAD_REF" != "homolog" ]] && [[ "$HEAD_REF" != "main" ]]; then
+              echo "❌ Branch '${HEAD_REF}' fora do padrão GitFlow para 'develop'."
+              echo "✅ Crie uma branch seguindo: feature/nome, fix/nome, chore/nome, refactor/nome, docs/nome ou hotfix/nome (apenas letras minúsculas, números, '-', '_' ou '.')."
+              exit 1
+            fi
+          elif [ "$BASE_REF" = "homolog" ]; then
+            if [[ "$HEAD_REF" != "develop" ]] && [[ ! "$HEAD_REF" =~ ^(release|hotfix)/[a-z0-9._-]+$ ]] && [[ "$HEAD_REF" != "main" ]]; then
+              echo "❌ Promoção inválida: apenas 'develop', 'release/*' ou 'hotfix/*' podem entrar em 'homolog' (recebido: '${HEAD_REF}')."
+              exit 1
+            fi
+          elif [ "$BASE_REF" = "main" ]; then
+            if [[ "$HEAD_REF" != "homolog" ]] && [[ ! "$HEAD_REF" =~ ^(release|hotfix)/[a-z0-9._-]+$ ]]; then
+              echo "❌ Promoção inválida: apenas 'homolog', 'release/*' ou 'hotfix/*' podem entrar em 'main' (recebido: '${HEAD_REF}')."
+              exit 1
+            fi
+          fi
+
+          echo "✅ Regra GitFlow validada com sucesso!"
+
+  # 2. Build e Preview temporário no Firebase Hosting
   pr_preview_deploy:
-    name: 🔍 Deploy de Pré-visualização do PR
+    name: 🔍 Build & Preview do PR
+    needs: validate_gitflow
     runs-on: ubuntu-latest
     steps:
       - name: 📥 Checkout do Código

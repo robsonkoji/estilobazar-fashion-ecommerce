@@ -1,12 +1,11 @@
-name: Esteira CI/CD Multi-Ambiente (DEV -> HOM -> PRD)
+name: Esteira CI/CD GitFlow (DEV -> HOM -> PRD + SemVer)
 
 on:
   push:
     branches:
-      - main
-      - staging
-      - homolog
       - develop
+      - homolog
+      - main
     tags:
       - 'v*'
 
@@ -14,8 +13,12 @@ permissions:
   contents: write
   pull-requests: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  # 1. Validação, Linter e Build
+  # 1. Validação e Compilação (Build)
   build_and_validate:
     name: 🏗️ Validar & Compilar (Build)
     runs-on: ubuntu-latest
@@ -42,15 +45,20 @@ jobs:
           path: dist
           retention-days: 1
 
-  # 2. Deploy para Ambiente DEV (Branch: develop)
+  # 2. Deploy Automático para DEV (Branch: develop)
   deploy_dev:
-    name: 🚀 Deploy para DEV (Canal Dev)
+    name: 🚀 Deploy para DEV (Canal dev)
     needs: build_and_validate
     if: github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     steps:
       - name: 📥 Checkout do Código
         uses: actions/checkout@v4
+
+      - name: ⚙️ Configurar Node.js (v22)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
       - name: 📦 Baixar Artefato Compilado
         uses: actions/download-artifact@v4
@@ -67,15 +75,20 @@ jobs:
           channelId: dev
           expires: 30d
 
-  # 3. Deploy para Ambiente HOMOLOGAÇÃO (Branches: staging / homolog)
+  # 3. Deploy Automático para HOMOLOGAÇÃO (Branch: homolog)
   deploy_hom:
-    name: 🧪 Deploy para HOMOLOGAÇÃO (Canal Homolog)
+    name: 🧪 Deploy para HOMOLOGAÇÃO (Canal homolog)
     needs: build_and_validate
-    if: github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/homolog'
+    if: github.ref == 'refs/heads/homolog'
     runs-on: ubuntu-latest
     steps:
       - name: 📥 Checkout do Código
         uses: actions/checkout@v4
+
+      - name: ⚙️ Configurar Node.js (v22)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
       - name: 📦 Baixar Artefato Compilado
         uses: actions/download-artifact@v4
@@ -83,7 +96,7 @@ jobs:
           name: dist-build
           path: dist
 
-      - name: 🔥 Deploy Firebase Hosting (Canal Homolog)
+      - name: 🔥 Deploy Firebase Hosting (Canal HOM)
         uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: '${{ secrets.GITHUB_TOKEN }}'
@@ -92,15 +105,22 @@ jobs:
           channelId: homolog
           expires: 30d
 
-  # 4. Deploy para Ambiente PRODUÇÃO (Branch: main ou Tag v*)
+  # 4. Deploy Automático para PRODUÇÃO (Branch: main ou Tag v*) + Versionamento SemVer
   deploy_prd:
-    name: 🛡️ Deploy para PRODUÇÃO (estilobazar.com.br) & GitHub Release
+    name: 🛡️ Deploy para PRODUÇÃO (estilobazar.com.br) & Release SemVer
     needs: build_and_validate
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - name: 📥 Checkout do Código
+      - name: 📥 Checkout do Código (Histórico Completo para SemVer)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: ⚙️ Configurar Node.js (v22)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
       - name: 📦 Baixar Artefato Compilado
         uses: actions/download-artifact@v4
@@ -108,7 +128,7 @@ jobs:
           name: dist-build
           path: dist
 
-      - name: 🚀 Publicar em Produção (Firebase Live Target)
+      - name: 🚀 Publicar em Produção (Firebase Live)
         uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: '${{ secrets.GITHUB_TOKEN }}'
@@ -116,13 +136,51 @@ jobs:
           projectId: estilobazar-prd
           channelId: live
 
-      - name: 🏷️ Gerar GitHub Release & Changelog Automático
+      - name: 🔢 Calcular Próxima Versão SemVer (vMAJOR.MINOR.PATCH)
+        id: semver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            NEXT_TAG="${GITHUB_REF#refs/tags/}"
+            echo "tag=${NEXT_TAG}" >> "$GITHUB_OUTPUT"
+            echo "Usando tag manual: ${NEXT_TAG}"
+            exit 0
+          fi
+
+          LAST_TAG=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)
+          if [ -z "$LAST_TAG" ]; then
+            LAST_TAG="v1.0.0"
+            COMMITS=$(git log --pretty=format:"%s%n%b" -n 20)
+          else
+            COMMITS=$(git log "${LAST_TAG}..HEAD" --pretty=format:"%s%n%b")
+          fi
+
+          VERSION="${LAST_TAG#v}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
+          MAJOR=${MAJOR:-1}
+          MINOR=${MINOR:-0}
+          PATCH=${PATCH:-0}
+
+          if echo "$COMMITS" | grep -Eq '(BREAKING CHANGE|^[a-z]+(\([^)]+\))?!:)'; then
+            MAJOR=$((MAJOR + 1))
+            MINOR=0
+            PATCH=0
+          elif echo "$COMMITS" | grep -Eq '^feat(\([^)]+\))?:'; then
+            MINOR=$((MINOR + 1))
+            PATCH=0
+          else
+            PATCH=$((PATCH + 1))
+          fi
+
+          NEXT_TAG="v${MAJOR}.${MINOR}.${PATCH}"
+          echo "tag=${NEXT_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Última tag: ${LAST_TAG} -> Próxima versão SemVer: ${NEXT_TAG}"
+
+      - name: 🏷️ Criar GitHub Release & Changelog Automático
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v1.0.{0}', github.run_number) }}
-          name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('Release v1.0.{0} - Produção', github.run_number) }}
+          tag_name: ${{ steps.semver.outputs.tag }}
+          name: Release ${{ steps.semver.outputs.tag }} — Produção
           generate_release_notes: true
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
